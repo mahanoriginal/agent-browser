@@ -391,7 +391,7 @@ class AgentEngine(
             // Poll until completion: unchanged text >= 2.5s AND no generating indicator AND elapsed >= 3s
             val timeoutSec = settingsRepository.settings.value.oracleTimeoutSec.coerceIn(30, 300)
             val timeoutMs = timeoutSec * 1000L
-            val bgGraceMs = 12_000L
+            val bgGraceMs = 30_000L
             val pollStartMs = System.currentTimeMillis()
 
             var lastSeenText = ""
