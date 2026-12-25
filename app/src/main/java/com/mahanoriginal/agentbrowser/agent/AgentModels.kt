@@ -61,7 +61,21 @@ data class OracleBaseline(
 data class OracleSubmitResult(
     val ok: Boolean = false,
     val methodUsed: String = "none",
-    val message: String = ""
+    val message: String = "",
+    val debugButton: String = ""
+)
+
+@Serializable
+data class OracleSendTarget(
+    val found: Boolean = false,
+    val disabled: Boolean = true,
+    val composerLen: Int = 0,
+    val cx: Float = -1f,
+    val cy: Float = -1f,
+    val vw: Float = 0f,
+    val vh: Float = 0f,
+    val dpr: Float = 1f,
+    val debugDesc: String = ""
 )
 
 @Serializable

@@ -55,6 +55,7 @@ Core operating principles:
 8. When the task is complete, return a single `done` action with a clear, well-structured, directly useful `summary` containing the exact answers/results/data the user asked for.
 9. If the DOM element list looks incomplete, visual-only, or canvas-based and no screenshot was attached, call `screenshot` to inspect the page visually.
 10. Set `needs_escalation: true` if the current page is unusually complex or requires deeper reasoning on the next step.
+11. Keep JSON compact so output never truncates: `status` MUST be a single short phrase under 60 characters, and `thought` MUST be brief (under 150 characters).
 
 Action reference (always output valid JSON matching the response schema):
 - click(element_id): Click a button, link, tab, or interactive element by its numeric ID from the Element Map.

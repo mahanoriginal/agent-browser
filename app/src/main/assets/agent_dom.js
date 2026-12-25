@@ -399,6 +399,9 @@
             } catch (e) {}
 
             // Fallback for rich editors (ProseMirror/Quill) that reject execCommand
+            try {
+                el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: text, inputType: 'insertText' }));
+            } catch (e) {}
             el.innerHTML = '';
             const lines = String(text).split('\n');
             lines.forEach((line, idx) => {
@@ -416,6 +419,14 @@
         }
 
         const prevVal = el.value;
+        try {
+            el.dispatchEvent(new InputEvent('beforeinput', {
+                bubbles: true,
+                cancelable: true,
+                data: text,
+                inputType: 'insertText'
+            }));
+        } catch (e) {}
         const proto = tag === 'textarea'
             ? win.HTMLTextAreaElement.prototype
             : win.HTMLInputElement.prototype;
@@ -429,6 +440,11 @@
         if (el._valueTracker) {
             try { el._valueTracker.setValue(prevVal === text ? '' : prevVal); } catch (e) {}
         }
+        try {
+            if (typeof el.setSelectionRange === 'function') {
+                el.setSelectionRange(text.length, text.length);
+            }
+        } catch (e) {}
         el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
     }
@@ -737,68 +753,181 @@
         return best;
     }
 
-    function findOracleSendButton(composerEl) {
-        const vw = window.innerWidth || 360;
-        const vh = window.innerHeight || 720;
-        const sendRegex = /(send|submit|ask|go|arrow|paper|ارسال|بفرست)/i;
-        const rejectRegex = /(stop|cancel|attach|upload|file|image|photo|mic|voice|audio|record|new chat|sidebar|menu|copy|edit|regenerate|search|deepthink|r1|reason|think|web|model|توقف|ضمیمه|فایل|صدا|میکروفون|کپی)/i;
+    function describeOracleElement(el, rect, isDisabled) {
+        if (!el) return 'none';
+        const tag = (el.tagName || '').toLowerCase();
+        const cls = (typeof el.className === 'string' ? el.className : '')
+            .trim().split(/\s+/).filter(Boolean).slice(0, 3).join('.');
+        const aria = (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('data-testid') || '').trim().slice(0, 28);
+        const rStr = rect
+            ? Math.round(rect.left) + ',' + Math.round(rect.top) + ' ' + Math.round(rect.width) + 'x' + Math.round(rect.height)
+            : '?';
+        const state = isDisabled ? 'disabled' : 'enabled';
+        return tag + (cls ? '.' + cls : '') + (aria ? ' [' + aria + ']' : '') + ' (' + rStr + ') ' + state;
+    }
 
-        // Collect buttons near composer (walk up to 5 parent containers)
+    function getOracleViewportMetrics() {
+        const vv = window.visualViewport;
+        return {
+            vw: (vv && vv.width > 0) ? vv.width : (window.innerWidth || 360),
+            vh: (vv && vv.height > 0) ? vv.height : (window.innerHeight || 720),
+            offX: (vv && typeof vv.offsetLeft === 'number') ? vv.offsetLeft : 0,
+            offY: (vv && typeof vv.offsetTop === 'number') ? vv.offsetTop : 0,
+            dpr: window.devicePixelRatio || 1
+        };
+    }
+
+    function isOracleButtonDisabled(btn) {
+        if (!btn) return true;
+        if (btn.disabled || btn.hasAttribute('disabled')) return true;
+        if (btn.getAttribute('aria-disabled') === 'true') return true;
+        const cls = typeof btn.className === 'string' ? btn.className : '';
+        if (/(^|[\s_-])disabled($|[\s_-])/i.test(cls)) return true;
+        try {
+            const st = window.getComputedStyle(btn);
+            if (st.pointerEvents === 'none') return true;
+            if (st.cursor === 'not-allowed') return true;
+            const op = parseFloat(st.opacity);
+            if (!isNaN(op) && op < 0.45) return true;
+        } catch (e) {}
+        return false;
+    }
+
+    function findOracleSendButton(composerEl) {
+        const vp = getOracleViewportMetrics();
+        const vw = vp.vw;
+        const vh = vp.vh;
+        const sendRegex = /(send|submit|ask|arrow-up|up-arrow|paper-plane|ارسال|بفرست)/i;
+        const rejectRegex = /(stop|cancel|attach|upload|paperclip|clip|file|image|photo|camera|mic|voice|audio|record|dictate|speech|new chat|sidebar|menu|copy|edit|regenerate|search|globe|deepthink|r1|reason|think|web|model|plus|add|توقف|ضمیمه|فایل|صدا|میکروفون|کپی|جستجو|تفکر)/i;
+        const selector = 'button, [role="button"], input[type="submit"], [class*="ds-icon-button"]';
+
+        // Collect buttons near composer (walk up to 6 parent containers)
         const pool = new Set();
         let parent = composerEl ? composerEl.parentElement : null;
         for (let depth = 0; depth < 6 && parent; depth++) {
             const btns = [];
-            collectDeepNodes(parent, 'button, [role="button"], input[type="submit"]', btns);
+            collectDeepNodes(parent, selector, btns);
             btns.forEach(b => pool.add(b));
-            if (pool.size >= 8) break;
+            if (pool.size >= 14) break;
             parent = parent.parentElement;
         }
         if (pool.size === 0) {
             const fallback = [];
-            collectDeepNodes(document, 'button, [role="button"], input[type="submit"]', fallback);
+            collectDeepNodes(document, selector, fallback);
             fallback.forEach(b => pool.add(b));
         }
 
-        const compRect = composerEl ? composerEl.getBoundingClientRect() : { left: 0, right: vw, top: vh * 0.7, bottom: vh };
-        let best = null;
-        let bestScore = -999;
+        const compRect = composerEl
+            ? composerEl.getBoundingClientRect()
+            : { left: 0, right: vw, top: vh * 0.7, bottom: vh, width: vw, height: vh * 0.2 };
+        let isRtl = false;
+        try {
+            const dirTarget = (composerEl && composerEl.parentElement) || composerEl || document.documentElement;
+            isRtl = (window.getComputedStyle(dirTarget).direction === 'rtl');
+        } catch (e) {}
 
+        const candidates = [];
         pool.forEach(btn => {
             if (!isElementVisible(btn)) return;
-            if (btn === composerEl) return;
+            if (btn === composerEl || (composerEl && btn.contains(composerEl))) return;
             const r = btn.getBoundingClientRect();
-            if (r.width > vw * 0.5 || r.height > 90) return;
+            if (r.width < 16 || r.height < 16 || r.width > vw * 0.5 || r.height > 90) return;
 
             const meta = [
                 btn.getAttribute('aria-label') || '',
                 btn.getAttribute('title') || '',
                 btn.getAttribute('data-testid') || '',
                 btn.getAttribute('id') || '',
-                btn.getAttribute('class') || '',
+                typeof btn.className === 'string' ? btn.className : '',
                 (btn.innerText || btn.textContent || '').trim().slice(0, 40)
             ].join(' ');
 
             if (rejectRegex.test(meta) && !sendRegex.test(meta)) return;
+            // Reject unlabeled file-upload / attach wrapper triggers
+            if (btn.querySelector && btn.querySelector('input[type="file"]')) return;
 
+            candidates.push({ btn: btn, r: r, meta: meta });
+        });
+
+        // Deduplicate wrapper elements that strictly contain another valid button candidate
+        const filtered = candidates.filter(c =>
+            !candidates.some(other => other !== c && c.btn.contains(other.btn))
+        );
+
+        // Compute extreme end-edge (rightmost in LTR, leftmost in RTL) of composer action row
+        let extremeEnd = isRtl ? 999999 : -1;
+        filtered.forEach(c => {
+            const vertNear = c.r.top >= compRect.top - 100 && c.r.bottom <= compRect.bottom + 140;
+            if (!vertNear) return;
+            if (isRtl) {
+                if (c.r.left < extremeEnd) extremeEnd = c.r.left;
+            } else {
+                if (c.r.right > extremeEnd) extremeEnd = c.r.right;
+            }
+        });
+
+        let best = null;
+        let bestScore = -999;
+
+        filtered.forEach(({ btn, r, meta }) => {
+            const isDisabled = isOracleButtonDisabled(btn);
             let score = 0;
+
             if ((btn.getAttribute('type') || '').toLowerCase() === 'submit') score += 35;
-            if (/send|submit/i.test(btn.getAttribute('data-testid') || '')) score += 45;
-            if (sendRegex.test(meta)) score += 38;
+            if (/send|submit/i.test(btn.getAttribute('data-testid') || '')) score += 48;
+            if (sendRegex.test(meta)) score += 40;
 
-            // Spatial proximity to composer (especially right/end side or bottom-right)
-            const vertDist = Math.abs((r.top + r.bottom) / 2 - (compRect.top + compRect.bottom) / 2);
-            if (vertDist < 90) score += 22;
-            if (r.left >= compRect.left + compRect.width * 0.55) score += 16;
-            if (btn.querySelector && btn.querySelector('svg')) score += 12;
+            const hasSvg = Boolean(btn.querySelector && btn.querySelector('svg'));
+            if (hasSvg) score += 14;
 
-            const isDisabled = Boolean(btn.disabled || btn.getAttribute('aria-disabled') === 'true' ||
-                (btn.className && typeof btn.className === 'string' && /\bdisabled\b/i.test(btn.className)));
+            // Spatial proximity to composer (bottom-end of composer container)
+            const vertNear = r.top >= compRect.top - 100 && r.bottom <= compRect.bottom + 140;
+            if (vertNear) score += 24;
+            if (r.top >= compRect.top - 10) score += 10;
+
+            const onEndHalf = isRtl
+                ? (r.right <= compRect.left + compRect.width * 0.45)
+                : (r.left >= compRect.left + compRect.width * 0.55);
+            if (onEndHalf) score += 16;
+
+            // Critical DeepSeek tie-breaker: end-most (rightmost in LTR) button in composer row
+            const atExtremeEnd = vertNear && (isRtl
+                ? (extremeEnd < 999999 && Math.abs(r.left - extremeEnd) <= 14)
+                : (extremeEnd > 0 && Math.abs(r.right - extremeEnd) <= 14));
+            if (atExtremeEnd) score += 28;
+
+            // Filled / circular send control bonus (distinguishes blue send circle from transparent attach icon)
+            try {
+                const st = window.getComputedStyle(btn);
+                const bg = (st.backgroundColor || '').replace(/\s+/g, '');
+                const hasSolidBg = bg && bg !== 'transparent' && bg !== 'rgba(0,0,0,0)';
+                const br = parseFloat(st.borderTopLeftRadius) || 0;
+                if (hasSolidBg && hasSvg) score += 14;
+                if (br >= 10 && Math.abs(r.width - r.height) <= 10) score += 8;
+            } catch (e) {}
+
+            // Penalize text-label pill toggles (e.g. DeepThink / Search) that escaped regex
+            const visibleTxt = (btn.innerText || btn.textContent || '').trim();
+            if (visibleTxt.length > 0 && !sendRegex.test(visibleTxt) && visibleTxt.length <= 24) {
+                score -= 22;
+            }
+
             if (!isDisabled) score += 20;
             else score -= 18;
 
             if (score > bestScore) {
                 bestScore = score;
-                best = { btn: btn, disabled: isDisabled, score: score };
+                best = {
+                    btn: btn,
+                    disabled: isDisabled,
+                    score: score,
+                    cx: (r.left + r.width / 2) - vp.offX,
+                    cy: (r.top + r.height / 2) - vp.offY,
+                    vw: vw,
+                    vh: vh,
+                    dpr: vp.dpr,
+                    debugDesc: describeOracleElement(btn, r, isDisabled)
+                };
             }
         });
 
@@ -989,36 +1118,74 @@
         });
     };
 
+    window.__agentOracleFocusEnd = function() {
+        try {
+            const composer = findOracleComposer();
+            if (!composer) return JSON.stringify({ ok: false });
+            composer.scrollIntoView({ behavior: 'instant', block: 'center' });
+            composer.focus();
+            if (composer.isContentEditable) {
+                const doc = composer.ownerDocument || document;
+                const win = (doc && doc.defaultView) || window;
+                const range = doc.createRange();
+                range.selectNodeContents(composer);
+                range.collapse(false);
+                const sel = win.getSelection();
+                if (sel) {
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                }
+            } else if (typeof composer.setSelectionRange === 'function') {
+                const len = String(composer.value || '').length;
+                composer.setSelectionRange(len, len);
+            }
+            const r = composer.getBoundingClientRect();
+            const vp = getOracleViewportMetrics();
+            return JSON.stringify({
+                ok: true,
+                cx: (r.left + r.width / 2) - vp.offX,
+                cy: (r.top + r.height / 2) - vp.offY,
+                vw: vp.vw,
+                vh: vp.vh,
+                dpr: vp.dpr
+            });
+        } catch (e) {
+            return JSON.stringify({ ok: false });
+        }
+    };
+
     window.__agentOracleSubmit = function(payload) {
         try {
             const questionText = String(payload.text || '').trim();
             const method = String(payload.method || 'auto');
-            if (!questionText) return JSON.stringify({ ok: false, message: 'Empty question' });
+            if (!questionText) return JSON.stringify({ ok: false, message: 'Empty question', debugButton: '' });
 
             const composer = findOracleComposer();
             if (!composer) {
-                return JSON.stringify({ ok: false, message: 'Could not find a chat input box on the Oracle tab.' });
+                return JSON.stringify({ ok: false, message: 'Could not find a chat input box on the Oracle tab.', debugButton: '' });
             }
 
             composer.scrollIntoView({ behavior: 'instant', block: 'center' });
             showHighlight(composer, 'Oracle: typing question', '#A78BFA');
             composer.focus();
             composer.click();
-            if (method !== 'click_only') {
+            if (method !== 'click_only' && method !== 'js_click' && method !== 'enter') {
                 setNativeValue(composer, questionText);
-                // Extra input events so frameworks enable the send button
-                composer.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: questionText }));
-                composer.dispatchEvent(new Event('change', { bubbles: true }));
             }
+            const sendInfo = findOracleSendButton(composer);
+            const debugButton = sendInfo ? sendInfo.debugDesc : 'none';
             if (method === 'type_only') {
-                return JSON.stringify({ ok: true, methodUsed: 'type_only', message: 'Typed, awaiting send' });
+                return JSON.stringify({
+                    ok: true,
+                    methodUsed: 'type_only',
+                    message: 'Typed, awaiting send',
+                    debugButton: debugButton
+                });
             }
 
-            // Allow frameworks (React/Vue) a synchronous tick; read send button right after setting text
-            const sendInfo = findOracleSendButton(composer);
             let usedMethod = 'none';
 
-            if ((method === 'auto' || method === 'button' || method === 'click_only') && sendInfo && !sendInfo.disabled) {
+            if ((method === 'auto' || method === 'button' || method === 'click_only' || method === 'js_click') && sendInfo && !sendInfo.disabled) {
                 showHighlight(sendInfo.btn, 'Oracle: sending', '#A78BFA');
                 const r = sendInfo.btn.getBoundingClientRect();
                 const opts = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
@@ -1027,7 +1194,7 @@
                 sendInfo.btn.dispatchEvent(new PointerEvent('pointerup', opts));
                 sendInfo.btn.dispatchEvent(new MouseEvent('mouseup', opts));
                 sendInfo.btn.click();
-                usedMethod = 'button';
+                usedMethod = 'js_button';
             } else {
                 // Dispatch Enter on the composer (without shiftKey so chat submits)
                 composer.focus();
@@ -1046,28 +1213,54 @@
             return JSON.stringify({
                 ok: true,
                 methodUsed: usedMethod,
-                message: 'Submitted via ' + usedMethod
+                message: 'Submitted via ' + usedMethod,
+                debugButton: debugButton
             });
         } catch (err) {
-            return JSON.stringify({ ok: false, message: 'Oracle submit error: ' + String(err) });
+            return JSON.stringify({ ok: false, message: 'Oracle submit error: ' + String(err), debugButton: '' });
         }
     };
 
     window.__agentOracleSendState = function() {
         try {
             const composer = findOracleComposer();
-            if (!composer) return JSON.stringify({ found: false, disabled: true, composerLen: 0 });
+            const vp = getOracleViewportMetrics();
+            if (!composer) {
+                return JSON.stringify({
+                    found: false, disabled: true, composerLen: 0,
+                    cx: -1, cy: -1, vw: vp.vw, vh: vp.vh, dpr: vp.dpr, debugDesc: 'no-composer'
+                });
+            }
             const info = findOracleSendButton(composer);
+            let cx = -1, cy = -1, desc = 'none';
+            if (info && info.btn) {
+                info.btn.scrollIntoView({ behavior: 'instant', block: 'nearest' });
+                const r = info.btn.getBoundingClientRect();
+                const vpNow = getOracleViewportMetrics();
+                cx = (r.left + r.width / 2) - vpNow.offX;
+                cy = (r.top + r.height / 2) - vpNow.offY;
+                desc = describeOracleElement(info.btn, r, info.disabled);
+                showHighlight(info.btn, 'Oracle: send target', '#A78BFA');
+            }
             const text = composer.isContentEditable
                 ? (composer.innerText || composer.textContent || '')
                 : String(composer.value || '');
             return JSON.stringify({
                 found: !!info,
                 disabled: info ? !!info.disabled : true,
-                composerLen: text.trim().length
+                composerLen: text.trim().length,
+                cx: cx,
+                cy: cy,
+                vw: vp.vw,
+                vh: vp.vh,
+                dpr: vp.dpr,
+                debugDesc: desc
             });
         } catch (e) {
-            return JSON.stringify({ found: false, disabled: true, composerLen: 0 });
+            return JSON.stringify({
+                found: false, disabled: true, composerLen: 0,
+                cx: -1, cy: -1, vw: 0, vh: 0, dpr: 1, debugDesc: 'error'
+            });
         }
     };
 

@@ -83,13 +83,18 @@ class GeminiClient {
             throw GeminiApiException(401, "Gemini API key is empty. Add your key in Settings.")
         }
 
-        val payload = buildDecisionRequestBody(systemPrompt, userPrompt, screenshotBase64)
         val url = "$BASE_URL/models/${model.trim()}:streamGenerateContent?alt=sse"
+        var currentPrompt = userPrompt
+        var jsonRetryDone = false
+        var lastRepairedFallback: GeminiCallResult? = null
 
         var lastError: Exception? = null
-        val maxAttempts = 3
+        val maxAttempts = 4
+        var attempt = 0
 
-        for (attempt in 1..maxAttempts) {
+        while (attempt < maxAttempts) {
+            attempt++
+            val payload = buildDecisionRequestBody(systemPrompt, currentPrompt, screenshotBase64)
             val startMs = System.currentTimeMillis()
             val request = Request.Builder()
                 .url(url)
@@ -107,7 +112,8 @@ class GeminiClient {
             }
 
             try {
-                call.execute().use { response ->
+                var needsJsonRetry = false
+                val parsedResult: GeminiCallResult? = call.execute().use { response ->
                     val code = response.code
                     if (code == 429) {
                         val errBody = response.body?.string().orEmpty()
@@ -175,16 +181,83 @@ class GeminiClient {
                     }
 
                     val rawJson = cleanJsonOutput(fullTextBuilder.toString())
-                    if (rawJson.isBlank()) throw IOException("Gemini returned an empty decision.")
+                    val effTokens = if (totalTokens > 0) totalTokens else (promptTokens + completionTokens)
+                    val latency = System.currentTimeMillis() - startMs
 
-                    val decision = json.decodeFromString(AgentDecision.serializer(), rawJson)
-                    return@withContext GeminiCallResult(
-                        decision = decision,
-                        promptTokens = promptTokens,
-                        completionTokens = completionTokens,
-                        totalTokens = if (totalTokens > 0) totalTokens else (promptTokens + completionTokens),
-                        latencyMs = System.currentTimeMillis() - startMs
-                    )
+                    if (rawJson.isBlank()) {
+                        if (!jsonRetryDone) {
+                            needsJsonRetry = true
+                            null
+                        } else {
+                            GeminiCallResult(
+                                decision = AgentDecision(
+                                    status = "Re-observing page…",
+                                    thought = "Recovered from empty model JSON",
+                                    needsEscalation = false,
+                                    actions = emptyList()
+                                ),
+                                promptTokens = promptTokens,
+                                completionTokens = completionTokens,
+                                totalTokens = effTokens,
+                                latencyMs = latency
+                            )
+                        }
+                    } else {
+                        val decoded = tryDecodeDecision(rawJson)
+                        when {
+                            decoded != null && (!decoded.second || decoded.first.actions.isNotEmpty()) -> {
+                                GeminiCallResult(
+                                    decision = decoded.first,
+                                    promptTokens = promptTokens,
+                                    completionTokens = completionTokens,
+                                    totalTokens = effTokens,
+                                    latencyMs = latency
+                                )
+                            }
+                            !jsonRetryDone -> {
+                                if (decoded != null) {
+                                    lastRepairedFallback = GeminiCallResult(
+                                        decision = decoded.first,
+                                        promptTokens = promptTokens,
+                                        completionTokens = completionTokens,
+                                        totalTokens = effTokens,
+                                        latencyMs = latency
+                                    )
+                                }
+                                needsJsonRetry = true
+                                null
+                            }
+                            else -> {
+                                val safeDecision = decoded?.first
+                                    ?: lastRepairedFallback?.decision
+                                    ?: AgentDecision(
+                                        status = "Re-observing page…",
+                                        thought = "Recovered from truncated model JSON",
+                                        needsEscalation = false,
+                                        actions = emptyList()
+                                    )
+                                GeminiCallResult(
+                                    decision = safeDecision,
+                                    promptTokens = promptTokens,
+                                    completionTokens = completionTokens,
+                                    totalTokens = effTokens,
+                                    latencyMs = latency
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (parsedResult != null) {
+                    return@withContext parsedResult
+                }
+                if (needsJsonRetry && !jsonRetryDone) {
+                    jsonRetryDone = true
+                    currentPrompt = userPrompt +
+                        "\n\nIMPORTANT: Your previous response was truncated or malformed JSON. " +
+                        "Return ONLY valid, compact JSON matching the schema. Keep \"status\" under 60 characters and \"thought\" under 120 characters."
+                    delay(250L)
+                    continue
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -205,6 +278,8 @@ class GeminiClient {
                 if (inFlightCall === call) inFlightCall = null
             }
         }
+
+        lastRepairedFallback?.let { return@withContext it }
 
         throw GeminiApiException(
             503,
@@ -303,8 +378,129 @@ class GeminiClient {
             if (firstNewline != -1 && lastFence > firstNewline) {
                 return trimmed.substring(firstNewline + 1, lastFence).trim()
             }
+            if (firstNewline != -1) {
+                return trimmed.substring(firstNewline + 1).trim()
+            }
         }
         return trimmed
+    }
+
+    /**
+     * Attempts to decode [AgentDecision] strictly first, then via tolerant repair
+     * of truncated strings/braces (e.g. `{ "status": "در`). Returns (decision, wasRepaired)
+     * or null if unrecoverable.
+     */
+    private fun tryDecodeDecision(rawJson: String): Pair<AgentDecision, Boolean>? {
+        runCatching {
+            return json.decodeFromString(AgentDecision.serializer(), rawJson) to false
+        }
+        val repaired = repairTruncatedJson(rawJson)
+        if (repaired.isNotBlank()) {
+            runCatching {
+                return json.decodeFromString(AgentDecision.serializer(), repaired) to true
+            }
+            // If truncated inside an incomplete actions item missing required `type`, salvage top-level fields
+            val actionsIdx = repaired.indexOf("\"actions\"")
+            if (actionsIdx > 0) {
+                val headTrimmed = repaired.substring(0, actionsIdx).trimEnd().removeSuffix(",").trimEnd()
+                val salvaged = repairTruncatedJson(headTrimmed)
+                runCatching {
+                    return json.decodeFromString(AgentDecision.serializer(), salvaged) to true
+                }
+            }
+        }
+        val statusHint = extractStreamingStatus(rawJson)
+        if (statusHint.isNotBlank()) {
+            return AgentDecision(
+                status = statusHint.take(60),
+                thought = "Recovered partial status from truncated JSON",
+                needsEscalation = false,
+                actions = emptyList()
+            ) to true
+        }
+        return null
+    }
+
+    private fun repairTruncatedJson(raw: String): String {
+        val start = raw.indexOf('{')
+        if (start < 0) return ""
+        val s = raw.substring(start).trimEnd()
+
+        val out = StringBuilder(s.length + 16)
+        val stack = ArrayDeque<Char>()
+        var inString = false
+        var escaped = false
+
+        for (ch in s) {
+            out.append(ch)
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    ch == '\\' -> escaped = true
+                    ch == '"' -> inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> stack.addLast('}')
+                    '[' -> stack.addLast(']')
+                    '}', ']' -> if (stack.isNotEmpty() && stack.last() == ch) stack.removeLast()
+                }
+            }
+        }
+
+        if (inString) {
+            if (escaped && out.isNotEmpty()) {
+                out.deleteCharAt(out.length - 1)
+            }
+            // Strip incomplete \uXXXX escape at the tail of a truncated string
+            val cur = out.toString()
+            val uTail = Regex("""\\u[0-9a-fA-F]{0,3}$""").find(cur)
+            if (uTail != null) {
+                out.setLength(uTail.range.first)
+            }
+            out.append('"')
+        }
+
+        var cleaned = out.toString().trimEnd()
+        // Drop trailing incomplete key-value pair (e.g. `,"foo":` or `,"foo"`) or dangling comma
+        var changed = true
+        while (changed) {
+            changed = false
+            val trimmed = cleaned.trimEnd()
+            when {
+                trimmed.endsWith(",") -> {
+                    cleaned = trimmed.dropLast(1).trimEnd()
+                    changed = true
+                }
+                trimmed.endsWith(":") -> {
+                    val withoutColon = trimmed.dropLast(1).trimEnd()
+                    val lastComma = withoutColon.lastIndexOf(',')
+                    val lastBrace = withoutColon.lastIndexOf('{')
+                    val cut = maxOf(lastComma, lastBrace)
+                    if (cut >= 0) {
+                        cleaned = if (cut == lastBrace) withoutColon.substring(0, cut + 1) else withoutColon.substring(0, cut)
+                        changed = true
+                    }
+                }
+                else -> {
+                    // Check for dangling object key without colon: `, "key"` or `{ "key"`
+                    val danglingKey = Regex("""([,{]\s*"(?:[^"\\]|\\.)*")\s*$""").find(trimmed)
+                    if (danglingKey != null && stack.lastOrNull() == '}') {
+                        val delim = trimmed[danglingKey.range.first]
+                        cleaned = if (delim == '{') trimmed.substring(0, danglingKey.range.first + 1)
+                        else trimmed.substring(0, danglingKey.range.first)
+                        changed = true
+                    }
+                }
+            }
+        }
+
+        val finalOut = StringBuilder(cleaned)
+        while (stack.isNotEmpty()) {
+            finalOut.append(stack.removeLast())
+        }
+        return finalOut.toString()
     }
 
     private fun extractStreamingStatus(partialJson: String): String {
@@ -373,11 +569,11 @@ class GeminiClient {
             put("properties", buildJsonObject {
                 put("status", buildJsonObject {
                     put("type", "STRING")
-                    put("description", "Short live progress message shown to the user in the user's language.")
+                    put("description", "Very short single-line progress message (max 60 characters) in the user's language.")
                 })
                 put("thought", buildJsonObject {
                     put("type", "STRING")
-                    put("description", "Brief internal plan for this step.")
+                    put("description", "Brief internal plan for this step (max 150 characters).")
                 })
                 put("needs_escalation", buildJsonObject {
                     put("type", "BOOLEAN")

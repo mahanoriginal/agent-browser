@@ -363,7 +363,12 @@ class AgentEngine(
             webViewController.ensureRuntimeInjected(oracleTabId)
 
             var baseline = webViewController.oracleSnapshot(oracleTabId)
-            var submitResult = submitAndVerifyOracle(oracleTabId, fullPrompt, baseline)
+            var submitResult = submitAndVerifyOracle(
+                oracleTabId = oracleTabId,
+                fullPrompt = fullPrompt,
+                baseline = baseline,
+                restoreFocusTabId = if (!weVisiblySwitched && targetTabId != oracleTabId) targetTabId else null
+            )
 
             // Fallback: if background submission/verification failed, switch visibly for this one call and retry
             if (!submitResult.first && useBackgroundFirst && !weVisiblySwitched) {
@@ -379,7 +384,12 @@ class AgentEngine(
                 webViewController.waitForOracleReady(oracleTabId, maxWaitMs = 10_000L)
                 webViewController.ensureRuntimeInjected(oracleTabId)
                 baseline = webViewController.oracleSnapshot(oracleTabId)
-                submitResult = submitAndVerifyOracle(oracleTabId, fullPrompt, baseline)
+                submitResult = submitAndVerifyOracle(
+                    oracleTabId = oracleTabId,
+                    fullPrompt = fullPrompt,
+                    baseline = baseline,
+                    restoreFocusTabId = null
+                )
             }
 
             if (!submitResult.first) {
@@ -442,16 +452,25 @@ class AgentEngine(
 
                 // Send re-check: if nothing is happening and the question is still
                 // sitting in the composer, the send click missed. Re-check the send
-                // button and click it again (every 10s, background or visible).
+                // button and tap it again (every 10s, background or visible).
                 if (!sawAnyActivity && elapsedMs >= 10_000L && elapsedMs - lastSendRecheckMs >= 10_000L) {
                     lastSendRecheckMs = elapsedMs
                     val recheck = webViewController.oracleVerifySubmitted(oracleTabId, baseline)
                     if (!recheck.submitted && !recheck.composerCleared) {
-                        _state.update {
-                            val msg = "Question still unsent, re-clicking send…"
-                            it.copy(currentActionLabel = msg, oracleRelayStatus = msg)
+                        val restoreId = if (!weVisiblySwitched && targetTabId != oracleTabId) targetTabId else null
+                        val retryRes = webViewController.oracleSubmit(
+                            tabId = oracleTabId,
+                            text = fullPrompt,
+                            method = "click_only",
+                            restoreFocusTabId = restoreId
+                        ) { btnDesc ->
+                            val msg = "Re-tapping Oracle send: $btnDesc"
+                            _state.update { it.copy(currentActionLabel = msg, oracleRelayStatus = msg) }
                         }
-                        webViewController.oracleSubmit(oracleTabId, fullPrompt, "auto")
+                        if (retryRes.debugButton.isNotBlank()) {
+                            val msg = "Re-sent (${retryRes.methodUsed}): ${retryRes.debugButton}"
+                            _state.update { it.copy(currentActionLabel = msg, oracleRelayStatus = msg) }
+                        }
                     } else if (recheck.submitted) {
                         sawAnyActivity = true
                     }
@@ -473,7 +492,7 @@ class AgentEngine(
                     val checkAfterWake = webViewController.oracleVerifySubmitted(oracleTabId, baseline)
                     if (!checkAfterWake.submitted) {
                         baseline = webViewController.oracleSnapshot(oracleTabId)
-                        submitAndVerifyOracle(oracleTabId, fullPrompt, baseline)
+                        submitAndVerifyOracle(oracleTabId, fullPrompt, baseline, restoreFocusTabId = null)
                     }
                     lastChangeMs = System.currentTimeMillis()
                     continue
@@ -544,14 +563,30 @@ class AgentEngine(
     private suspend fun submitAndVerifyOracle(
         oracleTabId: String,
         fullPrompt: String,
-        baseline: OracleBaseline
+        baseline: OracleBaseline,
+        restoreFocusTabId: String? = null
     ): Pair<Boolean, String> {
-        val firstSubmit = webViewController.oracleSubmit(oracleTabId, fullPrompt, "auto")
+        var lastDebugBtn = ""
+        val firstSubmit = webViewController.oracleSubmit(
+            tabId = oracleTabId,
+            text = fullPrompt,
+            method = "auto",
+            restoreFocusTabId = restoreFocusTabId
+        ) { btnDesc ->
+            lastDebugBtn = btnDesc
+            val msg = "Oracle send: $btnDesc"
+            _state.update { it.copy(currentActionLabel = msg, oracleRelayStatus = msg) }
+        }
+        if (firstSubmit.debugButton.isNotBlank()) lastDebugBtn = firstSubmit.debugButton
         if (!firstSubmit.ok) {
             return false to firstSubmit.message
         }
+        if (lastDebugBtn.isNotBlank()) {
+            val sentMsg = "Oracle (${firstSubmit.methodUsed}): $lastDebugBtn"
+            _state.update { it.copy(currentActionLabel = sentMsg, oracleRelayStatus = sentMsg) }
+        }
 
-        delay(480L)
+        delay(520L)
         var verified = webViewController.oracleVerifySubmitted(oracleTabId, baseline)
         if (!verified.submitted && verified.composerCleared) {
             // Composer emptied: question almost certainly submitted, verification just
@@ -560,25 +595,36 @@ class AgentEngine(
             return true to "Submitted (unverified, polling)"
         }
         if (!verified.submitted) {
-            val altMethod = if (firstSubmit.methodUsed == "button") "enter" else "button"
-            _state.update {
-                it.copy(
-                    currentActionLabel = "Retrying Oracle submit ($altMethod)…",
-                    oracleRelayStatus = "Retrying Oracle submit…"
-                )
+            // Ordered fallbacks: if native_touch didn't verify, try JS click then Enter; otherwise try native click then Enter.
+            val fallbacks = when (firstSubmit.methodUsed) {
+                "native_touch" -> listOf("js_click", "enter")
+                "enter", "native_enter" -> listOf("click_only", "js_click")
+                else -> listOf("click_only", "enter")
             }
-            val retrySubmit = webViewController.oracleSubmit(oracleTabId, fullPrompt, altMethod)
-            delay(550L)
-            verified = webViewController.oracleVerifySubmitted(oracleTabId, baseline)
-            if (!retrySubmit.ok && !verified.submitted) {
-                return false to "Typed question into Oracle tab, but could not verify submission (${retrySubmit.message})."
+            for (altMethod in fallbacks) {
+                val retryLabel = if (lastDebugBtn.isNotBlank()) {
+                    "Retrying Oracle ($altMethod): $lastDebugBtn"
+                } else {
+                    "Retrying Oracle submit ($altMethod)…"
+                }
+                _state.update { it.copy(currentActionLabel = retryLabel, oracleRelayStatus = retryLabel) }
+                val retrySubmit = webViewController.oracleSubmit(
+                    tabId = oracleTabId,
+                    text = fullPrompt,
+                    method = altMethod,
+                    restoreFocusTabId = restoreFocusTabId
+                ) { btnDesc ->
+                    lastDebugBtn = btnDesc
+                }
+                if (retrySubmit.debugButton.isNotBlank()) lastDebugBtn = retrySubmit.debugButton
+                delay(520L)
+                verified = webViewController.oracleVerifySubmitted(oracleTabId, baseline)
+                if (verified.submitted || verified.composerCleared) {
+                    return true to "Submitted via $altMethod"
+                }
             }
-            if (!verified.submitted && verified.composerCleared) {
-                return true to "Submitted (unverified, polling)"
-            }
-            if (!verified.submitted) {
-                return false to "Could not verify message submission on the Oracle tab."
-            }
+            val btnSuffix = if (lastDebugBtn.isNotBlank()) " [btn: $lastDebugBtn]" else ""
+            return false to "Could not verify message submission on the Oracle tab.$btnSuffix"
         }
         return true to "Submitted"
     }

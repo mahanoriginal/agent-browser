@@ -9,8 +9,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Message
+import android.os.SystemClock
 import android.util.Base64
+import android.util.Log
 import android.util.LruCache
+import android.view.InputDevice
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
@@ -31,6 +37,7 @@ import com.mahanoriginal.agentbrowser.agent.DomSnapshot
 import com.mahanoriginal.agentbrowser.agent.JsActionResult
 import com.mahanoriginal.agentbrowser.agent.OracleBaseline
 import com.mahanoriginal.agentbrowser.agent.OraclePollResult
+import com.mahanoriginal.agentbrowser.agent.OracleSendTarget
 import com.mahanoriginal.agentbrowser.agent.OracleSubmitResult
 import com.mahanoriginal.agentbrowser.agent.OracleVerifyResult
 import kotlinx.serialization.json.buildJsonObject
@@ -642,29 +649,224 @@ class WebViewController(
         return OracleBaseline()
     }
 
-    suspend fun oracleSubmit(tabId: String, text: String, method: String = "auto"): OracleSubmitResult {
-        // Two-phase submit: type first, give the framework time to enable the
-        // send button (React re-render), then click. Reading the button in the
-        // same tick as typing sees it still disabled, especially in background.
-        if (method != "type_only" && method != "click_only") {
-            val typed = oracleSubmit(tabId, text, "type_only")
-            if (!typed.ok) return typed
-            // Poll up to 5s for the send button to become enabled; frameworks
-            // can take a while to register the typed text, especially hidden.
-            val deadline = System.currentTimeMillis() + 5_000L
-            while (System.currentTimeMillis() < deadline) {
-                val raw = evaluateJs(
-                    tabId,
-                    "window.__agentOracleSendState ? window.__agentOracleSendState() : '{}'",
-                    2000L
-                ).orEmpty()
-                val found = raw.contains("\"found\":true") || raw.contains("\"found\": true")
-                val disabled = raw.contains("\"disabled\":true") || raw.contains("\"disabled\": true")
-                if (found && !disabled) break
-                delay(400L)
-            }
-            return oracleSubmit(tabId, text, "click_only")
+    suspend fun oracleSendState(tabId: String): OracleSendTarget {
+        ensureRuntimeInjected(tabId)
+        val raw = evaluateJs(
+            tabId,
+            "window.__agentOracleSendState ? window.__agentOracleSendState() : '{}'",
+            2500L
+        ).orEmpty()
+        if (raw.startsWith("{")) {
+            runCatching { return json.decodeFromString(OracleSendTarget.serializer(), raw) }
         }
+        return OracleSendTarget()
+    }
+
+    /**
+     * Dispatches a trusted native Android MotionEvent tap (ACTION_DOWN -> ACTION_UP)
+     * directly to the target WebView. Works even when the Oracle WebView is covered
+     * behind blockerView + activeWv because it is attached and laid out at MATCH_PARENT.
+     */
+    suspend fun dispatchNativeTap(
+        tabId: String,
+        cssX: Float,
+        cssY: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        dpr: Float = 1f
+    ): Boolean = withContext(Dispatchers.Main) {
+        val wv = webViews[tabId] ?: return@withContext false
+        if (wv.width <= 0 || wv.height <= 0 || cssX < 0f || cssY < 0f) return@withContext false
+
+        val fallbackDensity = if (dpr > 0f) dpr else wv.resources.displayMetrics.density
+        val scaleX = if (viewportWidth > 0f) wv.width.toFloat() / viewportWidth else fallbackDensity
+        val scaleY = if (viewportHeight > 0f) wv.height.toFloat() / viewportHeight else fallbackDensity
+        val x = (cssX * scaleX).coerceIn(1f, (wv.width - 1).coerceAtLeast(1).toFloat())
+        val y = (cssY * scaleY).coerceIn(1f, (wv.height - 1).coerceAtLeast(1).toFloat())
+
+        val downTime = SystemClock.uptimeMillis()
+        val downEv = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0).apply {
+            source = InputDevice.SOURCE_TOUCHSCREEN
+        }
+        val downHandled = wv.dispatchTouchEvent(downEv)
+        downEv.recycle()
+
+        delay(55L)
+
+        val upTime = SystemClock.uptimeMillis()
+        val upEv = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0).apply {
+            source = InputDevice.SOURCE_TOUCHSCREEN
+        }
+        val upHandled = wv.dispatchTouchEvent(upEv)
+        upEv.recycle()
+
+        Log.d("OracleRelay", "dispatchNativeTap tab=$tabId css=($cssX,$cssY) view=($x,$y) size=${wv.width}x${wv.height} handled=$downHandled/$upHandled")
+        downHandled || upHandled
+    }
+
+    /**
+     * Syncs React/framework composer state via native KeyEvents when synthetic value
+     * assignment did not unlock the send button. Moves caret to end first, then either
+     * deletes & re-types the final ASCII char or sends Space + Backspace for Unicode text.
+     */
+    private suspend fun dispatchNativeComposerKeySync(tabId: String, text: String) {
+        ensureRuntimeInjected(tabId)
+        evaluateJs(tabId, "window.__agentOracleFocusEnd ? window.__agentOracleFocusEnd() : ''", 1500L)
+        withContext(Dispatchers.Main) {
+            val wv = webViews[tabId] ?: return@withContext
+            wv.isFocusable = true
+            wv.isFocusableInTouchMode = true
+            wv.requestFocus()
+            val lastChar = text.trimEnd().lastOrNull()
+            val kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+            val charEvents = lastChar?.let { kcm.getEvents(charArrayOf(it)) }
+
+            if (charEvents != null && charEvents.isNotEmpty()) {
+                wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+                wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+                delay(40L)
+                charEvents.forEach { wv.dispatchKeyEvent(it) }
+            } else {
+                wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SPACE))
+                wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SPACE))
+                delay(45L)
+                wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+                wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+            }
+            Log.d("OracleRelay", "dispatchNativeComposerKeySync executed tab=$tabId")
+        }
+    }
+
+    private suspend fun dispatchNativeEnterKey(tabId: String): Boolean {
+        ensureRuntimeInjected(tabId)
+        evaluateJs(tabId, "window.__agentOracleFocusEnd ? window.__agentOracleFocusEnd() : ''", 1500L)
+        return withContext(Dispatchers.Main) {
+            val wv = webViews[tabId] ?: return@withContext false
+            wv.isFocusable = true
+            wv.isFocusableInTouchMode = true
+            wv.requestFocus()
+            val down = wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            delay(35L)
+            val up = wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+            Log.d("OracleRelay", "dispatchNativeEnterKey tab=$tabId handled=$down/$up")
+            down || up
+        }
+    }
+
+    suspend fun oracleSubmit(
+        tabId: String,
+        text: String,
+        method: String = "auto",
+        restoreFocusTabId: String? = null,
+        onDebugStatus: ((String) -> Unit)? = null
+    ): OracleSubmitResult {
+        val oracleWv = webViews[tabId]
+        val restoreWv = restoreFocusTabId?.takeIf { it != tabId }?.let { webViews[it] }
+
+        // Grant native input focus to the Oracle WebView without changing Z-order
+        if (oracleWv != null) {
+            withContext(Dispatchers.Main) {
+                oracleWv.isFocusable = true
+                oracleWv.isFocusableInTouchMode = true
+                oracleWv.requestFocus()
+            }
+        }
+
+        try {
+            if (method == "auto" || method == "button") {
+                val typed = oracleSubmitRawJs(tabId, text, "type_only")
+                if (!typed.ok) return typed
+
+                // Poll up to 5s for the send button to become enabled; if still disabled
+                // after 1s, send native KeyEvents to sync framework internal state.
+                var state = OracleSendTarget()
+                var syncedViaKey = false
+                val startMs = System.currentTimeMillis()
+                val deadline = startMs + 5_000L
+                while (System.currentTimeMillis() < deadline) {
+                    state = oracleSendState(tabId)
+                    if (state.found && !state.disabled) break
+                    if (!syncedViaKey && state.composerLen > 0 && System.currentTimeMillis() - startMs >= 1_000L) {
+                        syncedViaKey = true
+                        dispatchNativeComposerKeySync(tabId, text)
+                    }
+                    delay(350L)
+                }
+
+                Log.d("OracleRelay", "Chosen send element: ${state.debugDesc}")
+                if (state.debugDesc.isNotBlank()) onDebugStatus?.invoke(state.debugDesc)
+
+                // Primary: trusted native touch at send button center
+                if (state.found && !state.disabled && state.cx >= 0f && state.cy >= 0f) {
+                    val tapped = dispatchNativeTap(tabId, state.cx, state.cy, state.vw, state.vh, state.dpr)
+                    if (tapped) {
+                        return OracleSubmitResult(
+                            ok = true,
+                            methodUsed = "native_touch",
+                            message = "Native touch on ${state.debugDesc}",
+                            debugButton = state.debugDesc
+                        )
+                    }
+                }
+
+                // Fallback: synthetic JS click / Enter
+                val fallback = oracleSubmitRawJs(tabId, text, "js_click")
+                return if (fallback.debugButton.isBlank()) fallback.copy(debugButton = state.debugDesc) else fallback
+            }
+
+            if (method == "click_only") {
+                var state = oracleSendState(tabId)
+                if (state.found && state.disabled && state.composerLen > 0) {
+                    dispatchNativeComposerKeySync(tabId, text)
+                    delay(380L)
+                    state = oracleSendState(tabId)
+                }
+                Log.d("OracleRelay", "click_only chosen send element: ${state.debugDesc}")
+                if (state.debugDesc.isNotBlank()) onDebugStatus?.invoke(state.debugDesc)
+
+                if (state.found && !state.disabled && state.cx >= 0f && state.cy >= 0f) {
+                    val tapped = dispatchNativeTap(tabId, state.cx, state.cy, state.vw, state.vh, state.dpr)
+                    if (tapped) {
+                        return OracleSubmitResult(
+                            ok = true,
+                            methodUsed = "native_touch",
+                            message = "Native touch retry on ${state.debugDesc}",
+                            debugButton = state.debugDesc
+                        )
+                    }
+                }
+                val fallback = oracleSubmitRawJs(tabId, text, "js_click")
+                return if (fallback.debugButton.isBlank()) fallback.copy(debugButton = state.debugDesc) else fallback
+            }
+
+            if (method == "enter") {
+                val state = oracleSendState(tabId)
+                dispatchNativeEnterKey(tabId)
+                delay(220L)
+                val after = oracleSendState(tabId)
+                if (after.composerLen == 0) {
+                    return OracleSubmitResult(
+                        ok = true,
+                        methodUsed = "native_enter",
+                        message = "Submitted via native Enter",
+                        debugButton = state.debugDesc
+                    )
+                }
+                val jsEnter = oracleSubmitRawJs(tabId, text, "enter")
+                return if (jsEnter.debugButton.isBlank()) jsEnter.copy(debugButton = state.debugDesc) else jsEnter
+            }
+
+            return oracleSubmitRawJs(tabId, text, method)
+        } finally {
+            if (restoreWv != null) {
+                withContext(Dispatchers.Main) {
+                    restoreWv.requestFocus()
+                }
+            }
+        }
+    }
+
+    private suspend fun oracleSubmitRawJs(tabId: String, text: String, method: String): OracleSubmitResult {
         ensureRuntimeInjected(tabId)
         val payload = buildJsonObject {
             put("text", text)
