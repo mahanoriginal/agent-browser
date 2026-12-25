@@ -1004,13 +1004,21 @@
             showHighlight(composer, 'Oracle: typing question', '#A78BFA');
             composer.focus();
             composer.click();
-            setNativeValue(composer, questionText);
+            if (method !== 'click_only') {
+                setNativeValue(composer, questionText);
+                // Extra input events so frameworks enable the send button
+                composer.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: questionText }));
+                composer.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            if (method === 'type_only') {
+                return JSON.stringify({ ok: true, methodUsed: 'type_only', message: 'Typed, awaiting send' });
+            }
 
             // Allow frameworks (React/Vue) a synchronous tick; read send button right after setting text
             const sendInfo = findOracleSendButton(composer);
             let usedMethod = 'none';
 
-            if ((method === 'auto' || method === 'button') && sendInfo && !sendInfo.disabled) {
+            if ((method === 'auto' || method === 'button' || method === 'click_only') && sendInfo && !sendInfo.disabled) {
                 showHighlight(sendInfo.btn, 'Oracle: sending', '#A78BFA');
                 const r = sendInfo.btn.getBoundingClientRect();
                 const opts = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };

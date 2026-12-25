@@ -643,6 +643,15 @@ class WebViewController(
     }
 
     suspend fun oracleSubmit(tabId: String, text: String, method: String = "auto"): OracleSubmitResult {
+        // Two-phase submit: type first, give the framework time to enable the
+        // send button (React re-render), then click. Reading the button in the
+        // same tick as typing sees it still disabled, especially in background.
+        if (method != "type_only" && method != "click_only") {
+            val typed = oracleSubmit(tabId, text, "type_only")
+            if (!typed.ok) return typed
+            delay(500L)
+            return oracleSubmit(tabId, text, "click_only")
+        }
         ensureRuntimeInjected(tabId)
         val payload = buildJsonObject {
             put("text", text)
