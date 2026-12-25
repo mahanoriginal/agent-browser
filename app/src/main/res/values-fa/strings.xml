@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Agent Browser</string>
+    <string name="search_or_enter_url">جستجو یا ورود آدرس وب</string>
+    <string name="agent_button_label">دستیار هوشمند</string>
+    <string name="stop">توقف</string>
+    <string name="send">اجرا</string>
+    <string name="settings">تنظیمات</string>
+    <string name="tabs">تب‌ها</string>
+    <string name="new_tab">تب جدید</string>
+    <string name="new_incognito_tab">تب ناشناس جدید</string>
+    <string name="restore_closed_tab">بازیابی تب بسته‌شده</string>
+    <string name="history">تاریخچه</string>
+    <string name="bookmarks">نشانک‌ها</string>
+    <string name="downloads">دانلودها</string>
+    <string name="find_in_page">جستجو در صفحه</string>
+    <string name="desktop_site">نمای دسکتاپ</string>
+    <string name="dark_web_pages">حالت تیره صفحات وب</string>
+    <string name="share_page">اشتراک‌گذاری صفحه</string>
+    <string name="copy_link">کپی لینک</string>
+    <string name="open_external">باز کردن در برنامه دیگر</string>
+    <string name="ad_blocker">مسدودکننده تبلیغات و پاپ‌آپ</string>
+    <string name="incognito">ناشناس</string>
+    <string name="voice_input">ورودی صوتی</string>
+    <string name="ask_agent_hint">بگویید دستیار در این صفحه چه کاری انجام دهد…</string>
+    <string name="notification_channel_name">فعالیت مرورگر هوشمند</string>
+    <string name="notification_channel_desc">اعلان‌ها برای تکمیل وظایف دستیار هوشمند و دانلود فایل‌ها.</string>
+</resources>

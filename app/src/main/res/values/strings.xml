@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Agent Browser</string>
+    <string name="search_or_enter_url">Search or enter address</string>
+    <string name="agent_button_label">AI Agent</string>
+    <string name="stop">Stop</string>
+    <string name="send">Run</string>
+    <string name="settings">Settings</string>
+    <string name="tabs">Tabs</string>
+    <string name="new_tab">New tab</string>
+    <string name="new_incognito_tab">New incognito tab</string>
+    <string name="restore_closed_tab">Restore closed tab</string>
+    <string name="history">History</string>
+    <string name="bookmarks">Bookmarks</string>
+    <string name="downloads">Downloads</string>
+    <string name="find_in_page">Find in page</string>
+    <string name="desktop_site">Desktop site</string>
+    <string name="dark_web_pages">Dark web pages</string>
+    <string name="share_page">Share page</string>
+    <string name="copy_link">Copy link</string>
+    <string name="open_external">Open in external app</string>
+    <string name="ad_blocker">Ad &amp; pop-up blocker</string>
+    <string name="incognito">Incognito</string>
+    <string name="voice_input">Voice input</string>
+    <string name="ask_agent_hint">Tell the agent what to do on this page…</string>
+    <string name="notification_channel_name">Agent Browser Activity</string>
+    <string name="notification_channel_desc">Notifications for completed AI agent tasks and file downloads.</string>
+</resources>
