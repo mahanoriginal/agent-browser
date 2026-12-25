@@ -11,7 +11,7 @@
 - **On-demand compressed screenshots:** Automatically attaches a downscaled JPEG screenshot (`maxWidth = 768px`, JPEG quality `60`) only when `ScreenshotMode.AUTO` detects a canvas/image-heavy or sparse DOM page, after 2 consecutive step failures, or when the model requests `screenshot`. Configurable in Settings: **Auto / Always / Never**.
 - **Action batching:** Executes multiple predictable actions per step (e.g., filling several fields and clicking Next) without re-observing between each action, then observes once after the page settles.
 - **SSE streaming + live in-page feedback:** Streams Gemini's live status updates directly into the agent panel while drawing a luminous highlight ring and floating action pill over the exact DOM element being interacted with.
-- **Automatic model routing:** Runs routine steps on your configured **Fast** model (`gemini-2.5-flash-lite` by default) and automatically escalates to your **Smart** model (`gemini-2.5-flash` by default) when the model signals complexity, a step fails twice, or a loop is detected. Both model IDs are editable in Settings with a live **Test Connection** button.
+- **Automatic model routing:** Runs routine steps on your configured **Fast** model (`gemini-3.5-flash-lite` by default) and automatically escalates to your **Smart** model (`gemini-3.8-flash` by default) when the model signals complexity, a step fails twice, or a loop is detected. Both model IDs are editable in Settings with a live **Test Connection** button.
 - **Event-driven pacing (no blind sleeps):** Uses a `MutationObserver` + WebView load-state settle detector with a tight cap instead of fixed sleep intervals.
 - **Recovery & loop breaking:** Recovers cleanly from stale elements or timeouts, detects 3× repeated `(URL, action)` loops, injects a strategy-change directive, and escalates the model.
 - **User controls only:** No extra app-level refusal or moralizing filters. You control execution via the always-visible **Stop** button, configurable **Step Budget** (default `60`, with one-tap `+20 steps` continuation), and an optional **Confirm before final submit** toggle (defaults **OFF**).
@@ -99,8 +99,8 @@ app/src/main/
 Your API key is encrypted at rest using **Android Keystore (`EncryptedSharedPreferences`, AES-256-GCM)**, is never logged, and is transmitted solely in the `x-goog-api-key` header to `https://generativelanguage.googleapis.com`.
 
 ### Model & Quota Notes
-- **Default Fast model:** `gemini-2.5-flash-lite` (lowest latency, highest free-tier request quota).
-- **Default Smart (escalation) model:** `gemini-2.5-flash` (used automatically on complex pages, repeated failures, or loop recovery).
+- **Default Fast model:** `gemini-3.5-flash-lite` (lowest latency, highest free-tier request quota).
+- **Default Smart (escalation) model:** `gemini-3.8-flash` (used automatically on complex pages, repeated failures, or loop recovery).
 - Both model IDs are editable text fields in Settings so you can swap to newer Gemini model IDs anytime without updating the app.
 - **429 Quota Handling:** When a model hits its rate or daily limit (`HTTP 429`), Agent Browser displays which model hit its limit, automatically falls back to the other configured model, and displays when Google's free-tier daily quota resets (**midnight Pacific Time**). Daily per-model request counts and token totals are visible in Settings.
 

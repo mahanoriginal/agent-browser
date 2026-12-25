@@ -59,8 +59,8 @@ data class AppSettings(
     val onboardingCompleted: Boolean = false
 ) {
     companion object {
-        const val DEFAULT_FAST_MODEL = "gemini-2.5-flash-lite"
-        const val DEFAULT_SMART_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_FAST_MODEL = "gemini-3.5-flash-lite"
+        const val DEFAULT_SMART_MODEL = "gemini-3.8-flash"
     }
 }
 
