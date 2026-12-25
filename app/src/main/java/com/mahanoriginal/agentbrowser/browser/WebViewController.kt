@@ -36,19 +36,27 @@ import com.mahanoriginal.agentbrowser.agent.OracleVerifyResult
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.mahanoriginal.agentbrowser.data.BrowserTab
+import com.mahanoriginal.agentbrowser.data.InteractionSpeed
 import com.mahanoriginal.agentbrowser.data.PageHints
 import com.mahanoriginal.agentbrowser.data.SettingsRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+import kotlin.random.Random
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -677,6 +685,304 @@ class WebViewController(
             runCatching { return json.decodeFromString(OraclePollResult.serializer(), raw) }
         }
         return OraclePollResult()
+    }
+
+
+    /**
+     * Waits until an Oracle WebView (especially a cold-created background one) has finished
+     * loading enough to render its chat composer, or until maxWaitMs elapses.
+     */
+    suspend fun waitForOracleReady(tabId: String, maxWaitMs: Long = 15_000L): Boolean {
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < maxWaitMs) {
+            currentCoroutineContext().ensureActive()
+            val isLoadingNow = loadingState[tabId]?.get() == true
+            ensureRuntimeInjected(tabId)
+            val raw = evaluateJs(tabId, "window.__agentOracleReady ? window.__agentOracleReady() : ''", 2500L)
+            if (!raw.isNullOrBlank() && raw.startsWith("{")) {
+                val parsed = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                val readyState = parsed?.get("readyState")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val hasComposer = parsed?.get("hasComposer")?.jsonPrimitive?.booleanOrNull == true
+                if (hasComposer && (readyState == "complete" || readyState == "interactive" || !isLoadingNow)) {
+                    return true
+                }
+            }
+            delay(350L)
+        }
+        return false
+    }
+
+    // ---- Natural Interaction Execution (v1.2.0 — Cancellable Kotlin-paced) ----
+
+    suspend fun executeClickNatural(
+        tabId: String,
+        elementId: Int,
+        speed: InteractionSpeed
+    ): JsActionResult {
+        ensureRuntimeInjected(tabId)
+        val prepRaw = evaluateJs(tabId, "window.__agentClickPrepare ? window.__agentClickPrepare($elementId) : ''", 3000L)
+        val prepObj = runCatching {
+            if (!prepRaw.isNullOrBlank() && prepRaw.startsWith("{")) json.parseToJsonElement(prepRaw).jsonObject else null
+        }.getOrNull()
+        if (prepObj == null || prepObj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+            val err = prepObj?.get("message")?.jsonPrimitive?.contentOrNull ?: "Element #$elementId not found"
+            return JsActionResult(ok = false, message = err)
+        }
+
+        val startX = prepObj["startX"]?.jsonPrimitive?.intOrNull ?: 180
+        val startY = prepObj["startY"]?.jsonPrimitive?.intOrNull ?: 360
+
+        // Let smooth scroll settle before reading target bounding box
+        val scrollWait = when (speed) {
+            InteractionSpeed.FAST -> Random.nextLong(140L, 230L)
+            InteractionSpeed.NATURAL -> Random.nextLong(260L, 420L)
+            InteractionSpeed.SLOW -> Random.nextLong(420L, 620L)
+        }
+        delay(scrollWait)
+        currentCoroutineContext().ensureActive()
+
+        val centerRaw = evaluateJs(tabId, "window.__agentGetElementCenter ? window.__agentGetElementCenter($elementId) : ''", 2500L)
+        val centerObj = runCatching {
+            if (!centerRaw.isNullOrBlank() && centerRaw.startsWith("{")) json.parseToJsonElement(centerRaw).jsonObject else null
+        }.getOrNull()
+        if (centerObj == null || centerObj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+            val err = centerObj?.get("message")?.jsonPrimitive?.contentOrNull ?: "Element #$elementId missing after scroll"
+            return JsActionResult(ok = false, message = err)
+        }
+
+        val targetX = centerObj["x"]?.jsonPrimitive?.intOrNull ?: startX
+        val targetY = centerObj["y"]?.jsonPrimitive?.intOrNull ?: startY
+
+        // Interpolated pointer trajectory with subtle mid-path jitter
+        val moveSteps = when (speed) {
+            InteractionSpeed.FAST -> 3
+            InteractionSpeed.NATURAL -> Random.nextInt(4, 7)
+            InteractionSpeed.SLOW -> Random.nextInt(6, 9)
+        }
+        for (step in 1..moveSteps) {
+            currentCoroutineContext().ensureActive()
+            val t = step.toFloat() / moveSteps.toFloat()
+            val isLast = step == moveSteps
+            val jitterAmp = if (isLast) 0f else (1f - kotlin.math.abs(2f * t - 1f)) * 10f
+            val jx = if (jitterAmp > 0f) (Random.nextFloat() * 2f - 1f) * jitterAmp else 0f
+            val jy = if (jitterAmp > 0f) (Random.nextFloat() * 2f - 1f) * jitterAmp else 0f
+            val curX = (startX + (targetX - startX) * t + jx).roundToInt()
+            val curY = (startY + (targetY - startY) * t + jy).roundToInt()
+            evaluateJs(tabId, "window.__agentPointerMove && window.__agentPointerMove($curX, $curY, $elementId, $isLast);", 1500L)
+            val stepDelay = when (speed) {
+                InteractionSpeed.FAST -> Random.nextLong(14L, 32L)
+                InteractionSpeed.NATURAL -> Random.nextLong(28L, 68L)
+                InteractionSpeed.SLOW -> Random.nextLong(55L, 115L)
+            }
+            delay(stepDelay)
+        }
+
+        currentCoroutineContext().ensureActive()
+        val downRaw = evaluateJs(tabId, "window.__agentClickDown ? window.__agentClickDown($elementId, $targetX, $targetY) : ''", 2500L)
+        val downOk = runCatching {
+            !downRaw.isNullOrBlank() && json.parseToJsonElement(downRaw).jsonObject["ok"]?.jsonPrimitive?.booleanOrNull == true
+        }.getOrDefault(false)
+        if (!downOk) {
+            return JsActionResult(ok = false, message = "Could not press element #$elementId")
+        }
+
+        val pressHold = when (speed) {
+            InteractionSpeed.FAST -> Random.nextLong(25L, 55L)
+            InteractionSpeed.NATURAL -> Random.nextLong(50L, 115L)
+            InteractionSpeed.SLOW -> Random.nextLong(90L, 175L)
+        }
+        delay(pressHold)
+        currentCoroutineContext().ensureActive()
+
+        val upRaw = evaluateJs(tabId, "window.__agentClickUp ? window.__agentClickUp($elementId, $targetX, $targetY) : ''", 3000L)
+        if (!upRaw.isNullOrBlank() && upRaw.startsWith("{")) {
+            runCatching { return json.decodeFromString(JsActionResult.serializer(), upRaw) }
+        }
+        return JsActionResult(ok = false, message = "Click did not complete on #$elementId")
+    }
+
+    suspend fun executeTypeNatural(
+        tabId: String,
+        elementId: Int,
+        text: String,
+        pressEnter: Boolean,
+        speed: InteractionSpeed,
+        onProgress: (String) -> Unit
+    ): JsActionResult {
+        ensureRuntimeInjected(tabId)
+        val prepRaw = evaluateJs(tabId, "window.__agentTypePrepare ? window.__agentTypePrepare($elementId) : ''", 3000L)
+        val prepObj = runCatching {
+            if (!prepRaw.isNullOrBlank() && prepRaw.startsWith("{")) json.parseToJsonElement(prepRaw).jsonObject else null
+        }.getOrNull()
+        if (prepObj == null || prepObj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+            val err = prepObj?.get("message")?.jsonPrimitive?.contentOrNull ?: "Input #$elementId not found"
+            return JsActionResult(ok = false, message = err)
+        }
+
+        val label = prepObj["label"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "field" }
+        val scrollWait = when (speed) {
+            InteractionSpeed.FAST -> Random.nextLong(120L, 200L)
+            InteractionSpeed.NATURAL -> Random.nextLong(200L, 340L)
+            InteractionSpeed.SLOW -> Random.nextLong(320L, 480L)
+        }
+        delay(scrollWait)
+
+        val totalLen = text.length
+        if (totalLen > 0) {
+            // Cap total typing time for long texts (>600 chars) to ~12-15s max by scaling chunk size
+            val baseMinDelay: Long
+            val baseMaxDelay: Long
+            val baseMinChunk: Int
+            val baseMaxChunk: Int
+            when (speed) {
+                InteractionSpeed.FAST -> {
+                    baseMinDelay = 16L; baseMaxDelay = 40L
+                    baseMinChunk = 2; baseMaxChunk = 4
+                }
+                InteractionSpeed.NATURAL -> {
+                    baseMinDelay = 28L; baseMaxDelay = 88L
+                    baseMinChunk = 1; baseMaxChunk = 2
+                }
+                InteractionSpeed.SLOW -> {
+                    baseMinDelay = 55L; baseMaxDelay = 135L
+                    baseMinChunk = 1; baseMaxChunk = 1
+                }
+            }
+
+            val dynamicChunkMin = if (totalLen > 600) {
+                val targetChunks = when (speed) {
+                    InteractionSpeed.FAST -> 120
+                    InteractionSpeed.NATURAL -> 150
+                    InteractionSpeed.SLOW -> 130
+                }
+                ceil(totalLen.toDouble() / targetChunks).toInt().coerceAtLeast(4)
+            } else {
+                baseMinChunk
+            }
+            val dynamicChunkMax = if (totalLen > 600) dynamicChunkMin + 3 else baseMaxChunk
+
+            var pos = 0
+            var lastReportedBucket = -1
+            while (pos < totalLen) {
+                currentCoroutineContext().ensureActive()
+                val stepSize = if (dynamicChunkMax > dynamicChunkMin) {
+                    Random.nextInt(dynamicChunkMin, dynamicChunkMax + 1)
+                } else {
+                    dynamicChunkMin
+                }
+                val end = (pos + stepSize).coerceAtMost(totalLen)
+                val chunk = text.substring(pos, end)
+                val escapedChunk = json.encodeToString(String.serializer(), chunk)
+
+                val chunkRaw = evaluateJs(tabId, "window.__agentTypeChunk ? window.__agentTypeChunk($elementId, $escapedChunk) : ''", 2500L)
+                val chunkOk = runCatching {
+                    !chunkRaw.isNullOrBlank() && json.parseToJsonElement(chunkRaw).jsonObject["ok"]?.jsonPrimitive?.booleanOrNull == true
+                }.getOrDefault(false)
+                if (!chunkOk) {
+                    return JsActionResult(ok = false, message = "Input #$elementId became unavailable while typing")
+                }
+
+                pos = end
+                if (totalLen >= 40) {
+                    val pct = (pos * 100) / totalLen
+                    val bucket = pct / 15
+                    if (bucket != lastReportedBucket) {
+                        lastReportedBucket = bucket
+                        onProgress("Typing into \"${label.take(20)}\"… $pct%")
+                    }
+                }
+
+                if (pos < totalLen) {
+                    var pauseMs = Random.nextLong(baseMinDelay, baseMaxDelay + 1)
+                    val lastChar = chunk.last()
+                    // Occasional realistic pause at spaces / punctuation (kept short for long-text cap)
+                    if (totalLen <= 600) {
+                        if (lastChar == '.' || lastChar == '?' || lastChar == '!' || lastChar == '\n') {
+                            pauseMs += Random.nextLong(90L, 210L)
+                        } else if ((lastChar == ' ' || lastChar == ',') && Random.nextFloat() < 0.35f) {
+                            pauseMs += Random.nextLong(45L, 125L)
+                        }
+                    } else if (pauseMs > 85L) {
+                        pauseMs = Random.nextLong(35L, 80L)
+                    }
+                    delay(pauseMs)
+                }
+            }
+        }
+
+        currentCoroutineContext().ensureActive()
+        if (pressEnter) {
+            delay(Random.nextLong(140L, 320L))
+        }
+        val finishRaw = evaluateJs(tabId, "window.__agentTypeFinish ? window.__agentTypeFinish($elementId, $pressEnter) : ''", 3000L)
+        if (!finishRaw.isNullOrBlank() && finishRaw.startsWith("{")) {
+            runCatching { return json.decodeFromString(JsActionResult.serializer(), finishRaw) }
+        }
+        return JsActionResult(ok = true, message = "Typed into \"${label.take(35)}\"")
+    }
+
+    suspend fun executeScrollNatural(
+        tabId: String,
+        direction: String,
+        amount: String,
+        speed: InteractionSpeed
+    ): JsActionResult {
+        ensureRuntimeInjected(tabId)
+        val dir = direction.lowercase()
+        val amt = amount.lowercase()
+
+        if (amt == "top" || amt == "bottom") {
+            val payload = buildJsonObject {
+                put("type", "scroll")
+                put("direction", dir)
+                put("amount", amt)
+            }.toString()
+            return executeJsAction(tabId, payload)
+        }
+
+        val infoRaw = evaluateJs(tabId, "window.__agentScrollInfo ? window.__agentScrollInfo() : ''", 2000L)
+        val infoObj = runCatching {
+            if (!infoRaw.isNullOrBlank() && infoRaw.startsWith("{")) json.parseToJsonElement(infoRaw).jsonObject else null
+        }.getOrNull()
+        val vh = infoObj?.get("vh")?.jsonPrimitive?.intOrNull ?: 700
+        val vw = infoObj?.get("vw")?.jsonPrimitive?.intOrNull ?: 360
+
+        val totalPx = amt.toIntOrNull()?.takeIf { it > 0 } ?: when (amt) {
+            "small" -> (vh * 0.35f).roundToInt()
+            "large", "page" -> (vh * 0.90f).roundToInt()
+            else -> (vh * 0.70f).roundToInt()
+        }
+
+        val steps = when (speed) {
+            InteractionSpeed.FAST -> 2
+            InteractionSpeed.NATURAL -> Random.nextInt(3, 5)
+            InteractionSpeed.SLOW -> Random.nextInt(4, 7)
+        }
+        val sign = if (dir == "up" || dir == "left") -1 else 1
+        val isHorizontal = dir == "left" || dir == "right"
+        val baseTotal = if (isHorizontal) (vw * 0.70f).roundToInt() else totalPx
+
+        var moved = 0
+        for (i in 1..steps) {
+            currentCoroutineContext().ensureActive()
+            val remaining = baseTotal - moved
+            val stepPx = if (i == steps) remaining else {
+                val avg = remaining / (steps - i + 1)
+                (avg * (0.8f + Random.nextFloat() * 0.4f)).roundToInt().coerceIn(20, remaining.coerceAtLeast(20))
+            }
+            moved += stepPx
+            val dx = if (isHorizontal) sign * stepPx else 0
+            val dy = if (isHorizontal) 0 else sign * stepPx
+            evaluateJs(tabId, "window.__agentScrollStep && window.__agentScrollStep($dx, $dy);", 1500L)
+            val stepPause = when (speed) {
+                InteractionSpeed.FAST -> Random.nextLong(65L, 120L)
+                InteractionSpeed.NATURAL -> Random.nextLong(105L, 195L)
+                InteractionSpeed.SLOW -> Random.nextLong(160L, 280L)
+            }
+            delay(stepPause)
+        }
+
+        return JsActionResult(ok = true, message = "Scrolled $dir ($amt)")
     }
 
     suspend fun prefetchTopLinks(tabId: String) {

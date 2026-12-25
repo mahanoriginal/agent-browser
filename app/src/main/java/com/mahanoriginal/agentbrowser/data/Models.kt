@@ -39,6 +39,12 @@ enum class OracleRelayMode(val label: String) {
     NEVER("Never")
 }
 
+enum class InteractionSpeed(val label: String) {
+    FAST("Fast"),
+    NATURAL("Natural"),
+    SLOW("Slow")
+}
+
 enum class ThemeMode(val label: String) {
     DARK("Dark"),
     LIGHT("Light"),
@@ -56,9 +62,12 @@ data class AppSettings(
     val smartModel: String = DEFAULT_SMART_MODEL,
     val screenshotMode: ScreenshotMode = ScreenshotMode.AUTO,
     val oracleRelayMode: OracleRelayMode = OracleRelayMode.AUTO,
+    val backgroundOracleRelay: Boolean = true,
     val oracleTimeoutSec: Int = 180,
     val oracleTabId: String? = null,
     val oracleTabUrl: String? = null,
+    val naturalInteraction: Boolean = true,
+    val interactionSpeed: InteractionSpeed = InteractionSpeed.NATURAL,
     val stepBudget: Int = 60,
     val confirmBeforeSubmit: Boolean = false,
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,

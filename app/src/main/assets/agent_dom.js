@@ -1147,4 +1147,283 @@
             });
         }
     };
+
+    // =========================================================================
+    // ORACLE READINESS CHECK (v1.2.0 — Background cold-start wait)
+    // =========================================================================
+
+    window.__agentOracleReady = function() {
+        try {
+            const rs = document.readyState || 'loading';
+            const composer = findOracleComposer();
+            return JSON.stringify({
+                readyState: rs,
+                hasComposer: Boolean(composer),
+                visibilityState: document.visibilityState || 'visible',
+                hidden: Boolean(document.hidden)
+            });
+        } catch (e) {
+            return JSON.stringify({ readyState: 'loading', hasComposer: false, visibilityState: 'visible', hidden: false });
+        }
+    };
+
+    // =========================================================================
+    // NATURAL INTERACTION PRIMITIVES (v1.2.0 — Cancellable, Kotlin-paced)
+    // =========================================================================
+
+    window.__agentPointerPos = {
+        x: Math.round((window.innerWidth || 360) * 0.5),
+        y: Math.round((window.innerHeight || 720) * 0.5)
+    };
+
+    function dispatchKeyEventsForChar(el, ch) {
+        // Never synthesize a real Enter for '\n' inside typed text: chat-style
+        // inputs would submit a partial message. Shift+Enter = newline semantics.
+        const isNewline = ch === '\n';
+        const keyCode = isNewline ? 13 : ch.charCodeAt(0);
+        const keyName = isNewline ? 'Enter' : ch;
+        const codeName = isNewline ? 'Enter' : (ch === ' ' ? 'Space' : '');
+        const opts = {
+            key: keyName,
+            code: codeName,
+            keyCode: keyCode,
+            which: keyCode,
+            charCode: keyCode,
+            shiftKey: isNewline,
+            bubbles: true,
+            cancelable: true
+        };
+        el.dispatchEvent(new KeyboardEvent('keydown', opts));
+        el.dispatchEvent(new KeyboardEvent('keypress', opts));
+    }
+
+    function dispatchKeyUpForChar(el, ch) {
+        const keyCode = ch === '\n' ? 13 : ch.charCodeAt(0);
+        const keyName = ch === '\n' ? 'Enter' : ch;
+        const codeName = ch === '\n' ? 'Enter' : (ch === ' ' ? 'Space' : '');
+        el.dispatchEvent(new KeyboardEvent('keyup', {
+            key: keyName,
+            code: codeName,
+            keyCode: keyCode,
+            which: keyCode,
+            bubbles: true,
+            cancelable: true
+        }));
+    }
+
+    window.__agentClickPrepare = function(elementId) {
+        try {
+            const el = findElementById(elementId);
+            if (!el) return JSON.stringify({ ok: false, message: 'Element #' + elementId + ' not found' });
+            el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+            const lbl = getAccessibleLabel(el) || el.tagName;
+            const pos = window.__agentPointerPos || { x: (window.innerWidth || 360) / 2, y: (window.innerHeight || 720) / 2 };
+            return JSON.stringify({
+                ok: true,
+                label: lbl.slice(0, 45),
+                startX: Math.round(pos.x),
+                startY: Math.round(pos.y)
+            });
+        } catch (err) {
+            return JSON.stringify({ ok: false, message: 'Click prepare error: ' + String(err) });
+        }
+    };
+
+    window.__agentGetElementCenter = function(elementId) {
+        try {
+            const el = findElementById(elementId);
+            if (!el) return JSON.stringify({ ok: false, message: 'Element #' + elementId + ' gone after scroll' });
+            const r = el.getBoundingClientRect();
+            const lbl = getAccessibleLabel(el) || el.tagName;
+            // Subtle offset inside inner 50% of element rather than dead mathematical center
+            const ox = (Math.random() - 0.5) * Math.min(12, r.width * 0.28);
+            const oy = (Math.random() - 0.5) * Math.min(8, r.height * 0.28);
+            return JSON.stringify({
+                ok: true,
+                x: Math.round(r.left + r.width / 2 + ox),
+                y: Math.round(r.top + r.height / 2 + oy),
+                width: Math.round(r.width),
+                height: Math.round(r.height),
+                label: lbl.slice(0, 45)
+            });
+        } catch (err) {
+            return JSON.stringify({ ok: false, message: String(err) });
+        }
+    };
+
+    window.__agentPointerMove = function(x, y, elementId, isTarget) {
+        try {
+            window.__agentPointerPos = { x: x, y: y };
+            const el = isTarget ? findElementById(elementId) : (document.elementFromPoint(x, y) || document.body);
+            if (!el) return 'true';
+            const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+            const opts = { bubbles: true, cancelable: true, view: win, clientX: x, clientY: y, pointerType: 'mouse' };
+            el.dispatchEvent(new PointerEvent('pointermove', opts));
+            el.dispatchEvent(new MouseEvent('mousemove', opts));
+            if (isTarget) {
+                el.dispatchEvent(new PointerEvent('pointerover', opts));
+                el.dispatchEvent(new MouseEvent('mouseover', opts));
+                el.dispatchEvent(new MouseEvent('mouseenter', Object.assign({}, opts, { bubbles: false })));
+            }
+            return 'true';
+        } catch (e) {
+            return 'false';
+        }
+    };
+
+    window.__agentClickDown = function(elementId, x, y) {
+        try {
+            const el = findElementById(elementId);
+            if (!el) return JSON.stringify({ ok: false, message: 'Element #' + elementId + ' not found' });
+            const lbl = getAccessibleLabel(el) || el.tagName;
+            showHighlight(el, 'Click: ' + lbl);
+            el.focus && el.focus();
+            const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+            const opts = { bubbles: true, cancelable: true, view: win, clientX: x, clientY: y, button: 0, buttons: 1 };
+            el.dispatchEvent(new PointerEvent('pointerdown', opts));
+            el.dispatchEvent(new MouseEvent('mousedown', opts));
+            return JSON.stringify({ ok: true, message: lbl.slice(0, 40) });
+        } catch (err) {
+            return JSON.stringify({ ok: false, message: String(err) });
+        }
+    };
+
+    window.__agentClickUp = function(elementId, x, y) {
+        try {
+            const el = findElementById(elementId);
+            if (!el) return JSON.stringify({ ok: false, message: 'Element #' + elementId + ' not found' });
+            const lbl = getAccessibleLabel(el) || el.tagName;
+            window.__agentPointerPos = { x: x, y: y };
+            const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+            const opts = { bubbles: true, cancelable: true, view: win, clientX: x, clientY: y, button: 0, buttons: 0 };
+            el.dispatchEvent(new PointerEvent('pointerup', opts));
+            el.dispatchEvent(new MouseEvent('mouseup', opts));
+            el.click();
+            return JSON.stringify({ ok: true, message: 'Clicked "' + lbl.slice(0, 40) + '"' });
+        } catch (err) {
+            return JSON.stringify({ ok: false, message: String(err) });
+        }
+    };
+
+    window.__agentTypePrepare = function(elementId) {
+        try {
+            const el = findElementById(elementId);
+            if (!el) return JSON.stringify({ ok: false, message: 'Input #' + elementId + ' not found' });
+            el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+            const lbl = getAccessibleLabel(el) || 'field';
+            showHighlight(el, 'Typing…');
+            el.focus && el.focus();
+            el.click && el.click();
+            // Clear existing text cleanly so chunk appends start fresh
+            setNativeValue(el, '');
+            return JSON.stringify({
+                ok: true,
+                label: lbl.slice(0, 40),
+                isContentEditable: Boolean(el.isContentEditable)
+            });
+        } catch (err) {
+            return JSON.stringify({ ok: false, message: String(err) });
+        }
+    };
+
+    window.__agentTypeChunk = function(elementId, chunk) {
+        try {
+            const el = findElementById(elementId);
+            if (!el) return JSON.stringify({ ok: false, message: 'Input #' + elementId + ' disconnected' });
+            const text = String(chunk || '');
+            if (!text) return JSON.stringify({ ok: true });
+
+            const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+            const doc = el.ownerDocument || document;
+            el.focus && el.focus();
+
+            // Dispatch keydown/keypress for first char in chunk (or each char if small)
+            const firstChar = text[0];
+            dispatchKeyEventsForChar(el, firstChar);
+
+            if (el.isContentEditable) {
+                let inserted = false;
+                try {
+                    if (doc.execCommand) {
+                        inserted = doc.execCommand('insertText', false, text);
+                    }
+                } catch (e) {}
+                if (!inserted) {
+                    el.innerText = (el.innerText || '') + text;
+                }
+                el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+            } else {
+                const prevVal = String(el.value || '');
+                const nextVal = prevVal + text;
+                const tag = el.tagName.toLowerCase();
+                const proto = tag === 'textarea'
+                    ? win.HTMLTextAreaElement.prototype
+                    : win.HTMLInputElement.prototype;
+                const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+                if (descriptor && descriptor.set) {
+                    descriptor.set.call(el, nextVal);
+                } else {
+                    el.value = nextVal;
+                }
+                if (el._valueTracker) {
+                    try { el._valueTracker.setValue(prevVal); } catch (e) {}
+                }
+                try {
+                    if (typeof el.setSelectionRange === 'function') {
+                        el.setSelectionRange(nextVal.length, nextVal.length);
+                    }
+                } catch (e) {}
+                el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+            }
+
+            dispatchKeyUpForChar(el, text[text.length - 1]);
+            return JSON.stringify({ ok: true });
+        } catch (err) {
+            return JSON.stringify({ ok: false, message: String(err) });
+        }
+    };
+
+    window.__agentTypeFinish = function(elementId, pressEnter) {
+        try {
+            const el = findElementById(elementId);
+            if (!el) return JSON.stringify({ ok: false, message: 'Input #' + elementId + ' not found' });
+            const lbl = getAccessibleLabel(el) || 'field';
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            if (pressEnter) {
+                const evOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+                el.dispatchEvent(new KeyboardEvent('keydown', evOpts));
+                el.dispatchEvent(new KeyboardEvent('keypress', evOpts));
+                el.dispatchEvent(new KeyboardEvent('keyup', evOpts));
+                if (el.form) {
+                    try {
+                        if (el.form.requestSubmit) el.form.requestSubmit();
+                        else el.form.submit();
+                    } catch (e) {}
+                }
+            }
+            return JSON.stringify({ ok: true, message: 'Typed into "' + lbl.slice(0, 35) + '"' });
+        } catch (err) {
+            return JSON.stringify({ ok: false, message: String(err) });
+        }
+    };
+
+    window.__agentScrollInfo = function() {
+        return JSON.stringify({
+            vh: window.innerHeight || 700,
+            vw: window.innerWidth || 360,
+            scrollY: Math.round(window.scrollY || document.documentElement.scrollTop || 0),
+            scrollHeight: Math.round(document.documentElement.scrollHeight || 0)
+        });
+    };
+
+    window.__agentScrollStep = function(dx, dy) {
+        try {
+            window.scrollBy({ left: dx, top: dy, behavior: 'smooth' });
+            return 'true';
+        } catch (e) {
+            window.scrollBy(dx, dy);
+            return 'true';
+        }
+    };
+
 })();

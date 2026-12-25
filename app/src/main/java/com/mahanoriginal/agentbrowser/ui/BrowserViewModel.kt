@@ -63,6 +63,7 @@ data class BrowserUiState(
     val agentSheetVisible: Boolean = false,
     val agentSheetExpanded: Boolean = false,
     val agentDraftText: String = "",
+    val oracleAttachNonce: Int = 0,
     val omniboxText: String = "",
     val suggestions: List<OmniboxSuggestion> = emptyList(),
     val findInPage: FindInPageState = FindInPageState(),
@@ -622,6 +623,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     override fun getActiveTabId(): String = _uiState.value.activeTabId
     override fun getOracleTabId(): String? = _uiState.value.tabs.firstOrNull { it.isOracle }?.id
     override fun getOracleTabIndex(): Int? = _uiState.value.oracleTabIndex
+    override fun ensureOracleAttachedInBackground() {
+        _uiState.update { it.copy(oracleAttachNonce = it.oracleAttachNonce + 1) }
+    }
     override fun navigateActiveTab(url: String) { viewModelScope.launch { webViewController.loadUrl(_uiState.value.activeTabId, url) } }
     override fun openNewTabAndSwitch(url: String): String = openNewTab(url = url, incognito = false)
     override fun switchToTab(index: Int): Boolean {

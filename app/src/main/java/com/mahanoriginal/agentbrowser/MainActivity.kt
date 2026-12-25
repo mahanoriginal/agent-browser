@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -47,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -403,6 +406,12 @@ class MainActivity : ComponentActivity() {
                     ) { innerPadding ->
                         Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                             if (activeTab != null) {
+                                val bgColorArgb = MaterialTheme.colorScheme.background.toArgb()
+                                val oracleTabForBg = if (settings.backgroundOracleRelay) {
+                                    uiState.oracleTab?.takeIf { it.id != activeTab.id }
+                                } else null
+                                val attachNonce = uiState.oracleAttachNonce
+
                                 AndroidView(
                                     modifier = Modifier.fillMaxSize(),
                                     factory = { ctx ->
@@ -414,18 +423,79 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     update = { container ->
-                                        val targetWv = viewModel.webViewController.getOrCreateWebView(activeTab)
-                                        val currentChild = if (container.childCount > 0) container.getChildAt(0) else null
-                                        if (currentChild !== targetWv) {
-                                            container.removeAllViews()
-                                            (targetWv.parent as? ViewGroup)?.removeView(targetWv)
-                                            container.addView(
-                                                targetWv,
-                                                FrameLayout.LayoutParams(
-                                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                                )
+                                        // Read nonce so ensureOracleAttachedInBackground() re-runs update cleanly
+                                        @Suppress("UNUSED_VARIABLE")
+                                        val unusedNonce = attachNonce
+
+                                        val activeWv = viewModel.webViewController.getOrCreateWebView(activeTab)
+                                        val oracleWv = oracleTabForBg?.let {
+                                            viewModel.webViewController.getOrCreateWebView(it)
+                                        }
+
+                                        // Reuse a single tagged opaque blocker View between Oracle (layer 0) and Active (layer 2)
+                                        // so transparent/loading pages never bleed through and touches never leak to Oracle.
+                                        var blockerView: View? = null
+                                        for (i in 0 until container.childCount) {
+                                            val child = container.getChildAt(i)
+                                            if (child.tag == "oracle_opaque_shield") {
+                                                blockerView = child
+                                                break
+                                            }
+                                        }
+                                        if (oracleWv != null && blockerView == null) {
+                                            blockerView = View(container.context).apply {
+                                                tag = "oracle_opaque_shield"
+                                                isClickable = true
+                                                isFocusable = false
+                                                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                                            }
+                                        }
+                                        blockerView?.setBackgroundColor(bgColorArgb)
+
+                                        val desiredChildren: List<View> = if (oracleWv != null && blockerView != null) {
+                                            // Keep Oracle WebView View.VISIBLE & MATCH_PARENT at index 0 so Chromium
+                                            // keeps document.visibilityState === 'visible' and timers unthrottled.
+                                            oracleWv.visibility = View.VISIBLE
+                                            oracleWv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                                            oracleWv.onResume()
+                                            listOf(oracleWv, blockerView, activeWv)
+                                        } else {
+                                            listOf(activeWv)
+                                        }
+
+                                        activeWv.visibility = View.VISIBLE
+                                        activeWv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                                        activeWv.onResume()
+
+                                        val alreadyMatches = container.childCount == desiredChildren.size &&
+                                            desiredChildren.indices.all { container.getChildAt(it) === desiredChildren[it] }
+
+                                        if (!alreadyMatches) {
+                                            // Carefully preserve activeWv attached if it is already in container so
+                                            // attaching/detaching the background Oracle layer NEVER fires visibilitychange
+                                            // or document.hidden on the active tab!
+                                            val lp = FrameLayout.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
                                             )
+                                            // 1. Remove any views not in desiredChildren
+                                            for (i in container.childCount - 1 downTo 0) {
+                                                val child = container.getChildAt(i)
+                                                if (desiredChildren.none { it === child }) {
+                                                    container.removeViewAt(i)
+                                                }
+                                            }
+                                            // 2. Insert missing views at their target Z-order without detaching activeWv
+                                            desiredChildren.forEachIndexed { targetIdx, view ->
+                                                if (view.parent !== container) {
+                                                    (view.parent as? ViewGroup)?.removeView(view)
+                                                    container.addView(view, targetIdx.coerceAtMost(container.childCount), lp)
+                                                }
+                                            }
+                                            // 3. Ensure activeWv is always on top
+                                            if (container.childCount > 1 && container.getChildAt(container.childCount - 1) !== activeWv) {
+                                                activeWv.bringToFront()
+                                            }
                                         }
                                     }
                                 )

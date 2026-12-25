@@ -64,6 +64,7 @@ import com.mahanoriginal.agentbrowser.data.AiChatDetector
 import com.mahanoriginal.agentbrowser.data.AppLanguage
 import com.mahanoriginal.agentbrowser.data.AppSettings
 import com.mahanoriginal.agentbrowser.data.BrowserTab
+import com.mahanoriginal.agentbrowser.data.InteractionSpeed
 import com.mahanoriginal.agentbrowser.data.OracleRelayMode
 import com.mahanoriginal.agentbrowser.data.QuotaStats
 import com.mahanoriginal.agentbrowser.data.ScreenshotMode
@@ -240,6 +241,29 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isPersianUi) "رله اوراکل در پس‌زمینه" else "Background Oracle relay",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = if (isPersianUi) "بدون جابه‌جایی تب؛ در صفحه فعلی می‌مانید (در صورت خطا خودکار به تب اوراکل می‌رود)"
+                                else "Keep your target tab on screen while Oracle runs behind it (auto-falls back to visible switch if a site stalls).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.backgroundOracleRelay,
+                            onCheckedChange = { c -> onUpdateSettings { it.copy(backgroundOracleRelay = c) } }
+                        )
+                    }
+
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(if (isPersianUi) "مهلت انتظار پاسخ اوراکل" else "Oracle response timeout", style = MaterialTheme.typography.bodyMedium)
                         Text("${settings.oracleTimeoutSec}s", style = MaterialTheme.typography.titleMedium, color = CometIndigo)
@@ -325,6 +349,60 @@ fun SettingsScreen(
                         Text("${settings.stepBudget}", style = MaterialTheme.typography.titleMedium, color = CometCyan)
                     }
                     Slider(value = settings.stepBudget.toFloat(), onValueChange = { v -> onUpdateSettings { it.copy(stepBudget = v.toInt()) } }, valueRange = 10f..200f, steps = 18)
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isPersianUi) "تعامل طبیعی (Natural interaction)" else "Natural interaction",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = if (isPersianUi) "تایپ کاراکتر‌به‌کاراکتر، حرکت اشاره‌گر پیش از کلیک و مکث طبیعی برای سازگاری بهتر با فرم‌ها و اعتبارسنجی سایت‌ها"
+                                else "Types character-by-character, moves pointer before clicks, and paces actions naturally. Improves reliability on sites that need real key/mouse events and feels less robotic.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.naturalInteraction,
+                            onCheckedChange = { c -> onUpdateSettings { it.copy(naturalInteraction = c) } }
+                        )
+                    }
+
+                    if (settings.naturalInteraction) {
+                        Text(
+                            text = if (isPersianUi) "سرعت تعامل طبیعی" else "Interaction speed",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            InteractionSpeed.entries.forEach { spd ->
+                                val selected = settings.interactionSpeed == spd
+                                Surface(
+                                    onClick = { onUpdateSettings { it.copy(interactionSpeed = spd) } },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) CometCyan.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, if (selected) CometCyan else MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Text(
+                                        text = spd.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) CometCyan else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(vertical = 10.dp),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(modifier = Modifier.weight(1f)) {

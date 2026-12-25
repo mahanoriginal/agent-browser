@@ -1,39 +1,54 @@
-# Agent Browser (v1.1.0)
+# Agent Browser (v1.2.0)
 
-**Agent Browser** (`com.mahanoriginal.agentbrowser`) is a fast, dark-first native Android browser (Kotlin + Jetpack Compose) with an autonomous built-in AI agent inspired by Perplexity Comet — now upgraded with **Oracle Tab Relay ("Brain Tab")**, letting your fast API agent borrow the intelligence of any logged-in AI chat tab (DeepSeek, ChatGPT, Gemini Web, Claude, etc.).
-
----
-
-## What's New in v1.1.0
-
-- **Oracle Tab Relay ("Brain Tab"):** Mark any logged-in AI chat tab as your Oracle. The built-in agent (running on a fast/cheap API model) acts as the *hands*, carrying complex questions, quizzes, essays, or analysis to the Oracle tab via `ask_oracle(question, context?)`, waiting robustly for the complete streamed reply, extracting clean text, returning to your target tab, and applying the answer there.
-- **Manual "Ask Oracle" Button:** Test or use the Oracle relay in one tap directly from the Agent Panel without starting a full agent run, complete with live countdown, instant Stop, and copyable answer card.
-- **Oracle Settings:** Configure **Oracle relay mode** (`Auto` / `Always ask` / `Never`) and **Oracle wait timeout** (`30s–300s`, default `180s`).
-- **Task Input Visibility Fix:** Task prompt state is hoisted in `BrowserViewModel` (never resets on recomposition), rendered with explicit high-contrast text/container/cursor colors in both dark & light themes and Persian RTL, and pinned inside a top-level IME-aware panel above `Scaffold` so the keyboard never covers or crushes what you are typing.
-- **Onboarding & Safe-Area Insets Fix:** All top-level screens (Onboarding, Address Bar, Omnibox, Tab Switcher, History, Bookmarks, Downloads, Settings, and Agent Panel) now apply `WindowInsets.safeDrawing` (status bar + display cutout), preventing title clipping on notched/punch-hole phones.
-- **Updated Model Defaults + Auto-Migration:** Fresh installs default to `gemini-3.5-flash-lite` (Fast) and `gemini-helium` (Smart). Existing installs with legacy dead v1.0 defaults (`gemini-2.5-flash-lite` / `gemini-2.5-flash`) are automatically migrated without overwriting any custom model IDs.
-- **Instant Stop for In-Flight API Calls:** Tapping **Stop** now immediately cancels the active OkHttp Gemini request socket as well as any ongoing Oracle wait loop.
-- **Same-Origin Iframe Observation:** `assets/agent_dom.js` now safely traverses same-origin `<iframe>` documents with adjusted viewport coordinates.
+**Agent Browser** (`com.mahanoriginal.agentbrowser`) is a fast, dark-first native Android browser (Kotlin + Jetpack Compose) with an autonomous built-in AI agent inspired by Perplexity Comet — featuring **Background Oracle Tab Relay ("Brain Tab")** and **Natural Interaction mode**.
 
 ---
 
-## How to Use Oracle Tab Relay ("Brain Tab")
+## What's New in v1.2.0
 
-1. **Open your AI chat tab:** Open a tab and log into your preferred AI chat (e.g., `chat.deepseek.com`, `chatgpt.com`, `gemini.google.com`, `claude.ai`, `perplexity.ai`, etc.) and start a clean chat thread.
-2. **Mark it as the Oracle tab** (three ways):
-   - **Tab Switcher:** Long-press the tab card (or tap its brain icon).
-   - **Browser Menu (⋮):** Tap **"Use this AI chat as Oracle Tab"** / **"Mark this tab as Oracle Tab"**.
-   - **Agent Panel:** Use the **Oracle Tab selector bar** at the top of the panel (`Use tab #N` / `Change`).
-   - Only one tab can be Oracle at a time; it displays an **ORACLE** brain badge in the address bar and tab switcher and persists across app restarts.
-3. **Quick-test with "Ask Oracle":** Switch to any tab, open the Agent Panel, type a question, and tap **Ask Oracle**. The browser switches to the Oracle tab, submits the question, waits for completion, switches back, and displays the extracted answer with a **Copy** button.
-4. **Run a multi-step agent task:** Navigate to your target page (e.g., an online quiz, homework portal, or form), open the Agent Panel, and give the agent a task (e.g., *"Answer all multiple-choice questions on this page using the Oracle and select the right options"*). The agent automatically batches related questions into self-contained `ask_oracle` calls, waits for complete replies, and fills the target page.
+- **Background Oracle Tab Relay (ON by default):** `ask_oracle` and the manual **Ask Oracle** button now run silently behind your active tab. Your screen never leaves the target page, `document.hidden` stays `false` (no `visibilitychange` or `blur` fired), and the Oracle tab continues streaming at full unthrottled speed in a hidden attached layer.
+- **Automatic Visible-Switch Fallback:** If a background Oracle submission fails (composer not found / submit not verified) or stalls with zero generating activity for 12s, Agent Browser automatically falls back to switching visibly to the Oracle tab for that single call (`"Background relay failed, switching to Oracle tab…"`), prioritizing reliability over stealth.
+- **Cold-Start Oracle Readiness Fix:** When the Oracle tab was restored on app launch and never visited yet, the engine now creates and mounts its WebView in the background layer first, then polls `document.readyState` and chat composer presence (`waitForOracleReady`) before snapshotting and submitting.
+- **Natural Interaction Mode (ON by default, with Fast / Natural / Slow speed):** Makes form filling and clicking reliable on sites that depend on real key/mouse events and less robotic:
+  - Character-by-character / small-chunk typing with randomized per-character delays (`25–90ms` in Natural), space/punctuation micro-pauses, proper `keydown`/`keypress`/`input`/`keyup` events, React `_valueTracker` + `contenteditable` compatibility, and a ~15s time cap with live progress (`"Typing… 45%"`) for texts over 600 characters.
+  - Smooth scroll-into-view + interpolated `pointermove`/`mousemove`/`mouseover` trajectory with subtle jitter before `mousedown` → hold delay → `mouseup` → `click`.
+  - Stepped smooth scrolling, proportional capped reading pauses on new pages, and randomized think pauses between batched actions (slightly longer before submit buttons).
+  - Toggle **OFF** in Settings to restore instant v1.1.0 execution at maximum speed.
 
-### Oracle Settings (`Menu → Settings → Oracle Tab Relay`)
-- **Oracle relay mode:**
-  - `Auto` *(default)*: The fast agent handles navigation/clicks itself and calls `ask_oracle` for substantive knowledge, reasoning, quizzes, essays, or coding problems.
-  - `Always ask`: Forces the agent to route every substantive question through the Oracle tab before answering or filling forms.
-  - `Never`: Disables the `ask_oracle` action during autonomous runs.
-- **Oracle response timeout:** `30s` to `300s` (default `180s`). If reached mid-generation, the agent extracts whatever partial text exists, marks it as partial, and continues without losing work.
+---
+
+## How Background Oracle Relay Works
+
+1. **Open your AI chat tab:** Open a normal (non-incognito) tab and log into your preferred AI chat (`chat.deepseek.com`, `chatgpt.com`, `gemini.google.com`, `claude.ai`, `perplexity.ai`, etc.).
+2. **Mark it as Oracle:** Long-press the tab in Tab Switcher (or tap its brain icon), use **Menu (⋮) → Use this AI chat as Oracle Tab**, or pick it from the **Oracle bar** inside the Agent Panel.
+3. **Dual-layer WebView host:** When **Background Oracle relay** is ON and the Oracle tab is not the active tab, `MainActivity` mounts two WebViews inside the tab `FrameLayout`:
+   - **Layer 0 (bottom):** The Oracle WebView, attached at full `MATCH_PARENT` size with `View.VISIBLE` (not `GONE`, not `INVISIBLE`, not detached). Because Android's Chromium WebView drives `document.visibilityState` from attachment + `View.VISIBLE`, the Oracle page stays `visible` with unthrottled JS timers and full streaming speed.
+   - **Layer 1 (middle):** A solid opaque, touch-absorbing shield `View` (`isClickable = true`) so transparent/loading active pages never bleed through and touches never reach the Oracle tab.
+   - **Layer 2 (top):** Your active target tab WebView, never detached during relay (so `document.hidden` stays `false` and timers/forms on the target tab are undisturbed).
+   - Other tabs remain detached in `WebViewController`'s map to keep memory low on mid-range phones. Screenshots and thumbnails draw directly on the active WebView instance, so the hidden Oracle layer never leaks into captures.
+4. **Manual or autonomous use:** Tap **Ask Oracle** in the Agent Panel for a one-tap background relay, or run a full agent task — the panel shows live status (`"Asking Oracle…"`, `"Waiting for Oracle answer… 18s"`, `"Got answer (1,240 chars), filling…"`) and an expandable copyable Oracle answer card.
+
+---
+
+## Settings Reference
+
+| Setting | Default | Description |
+|---|---|---|
+| **Gemini API Key** | *(user-provided)* | Encrypted at rest with Android Keystore (`EncryptedSharedPreferences`, AES-256-GCM). Sent only to `generativelanguage.googleapis.com`. |
+| **Fast default model** | `gemini-3.5-flash-lite` | Primary model for routine steps; auto-migrates legacy `gemini-2.5-flash-lite`. |
+| **Smart escalation model** | `gemini-helium` | Used on complex steps, failures, or loop recovery; auto-migrates legacy `gemini-2.5-flash`. |
+| **Oracle relay mode** | `Auto` | `Auto` (agent decides), `Always ask` (every substantive question goes to Oracle), or `Never` (disabled). |
+| **Background Oracle relay** | `ON` | Runs Oracle silently behind your active tab (with auto-fallback). `OFF` uses visible tab switching. |
+| **Oracle response timeout** | `180s` (`30–300s`) | Maximum wait before extracting partial response text. |
+| **Screenshot attachment** | `Auto` | `Auto` (canvas/sparse DOM/failures), `Always`, or `Never`. Compressed JPEG (`<=768px`, quality `60`). |
+| **Step budget per task** | `60` (`10–200`) | Pauses and offers `+20 steps` continuation when reached. |
+| **Natural interaction** | `ON` | Realistic key/mouse events, smooth scrolling, and pacing for sites requiring genuine user events. `OFF` = instant v1.1.0 execution. |
+| **Interaction speed** | `Natural` | `Fast`, `Natural`, or `Slow` timing profile when Natural interaction is ON. |
+| **Confirm before final submit** | `OFF` | Optional pause dialog before clicking final submit/checkout/send buttons. |
+| **Search engine** | `Google` | `Google`, `DuckDuckGo`, or `Bing`. |
+| **Ad & pop-up blocker** | `ON` | 326-domain tracker/ad/pop-under blocklist with per-site shield toggle. |
+| **Dark mode for web pages** | `ON` | Per-tab toggle (`ALGORITHMIC_DARKENING` with CSS fallback). |
+| **Theme & UI Language** | `Dark` / `System` | `Dark` / `Light` / `System` theme; `System` / `English` / `فارسی` (RTL with bundled `NotoSansArabic`). |
 
 ---
 
@@ -42,94 +57,51 @@
 ```
 app/src/main/
 ├── assets/
-│   ├── agent_dom.js              # DOM observer (Shadow DOM + same-origin iframes), action executor, Oracle relay JS
+│   ├── agent_dom.js              # DOM observer (Shadow DOM + same-origin iframes), Natural interaction primitives, Oracle relay JS
 │   └── adblock_domains.txt       # Bundled 326-domain ad/tracker/pop-under blocklist
 ├── java/com/mahanoriginal/agentbrowser/
 │   ├── AgentBrowserApp.kt        # Lightweight DI container, CookieManager, download receiver, notif channel
-│   ├── MainActivity.kt           # Edge-to-edge Compose host, top-level IME-safe Agent sheet, RTL, voice, file picker
+│   ├── MainActivity.kt           # Edge-to-edge Compose host, dual-layer Background Oracle host, IME-safe Agent sheet, RTL, voice
 │   ├── agent/
 │   │   ├── AgentModels.kt        # DOM snapshot, action schema (incl. ask_oracle), Oracle poll models, AgentUiState
-│   │   ├── GeminiClient.kt       # OkHttp REST + SSE streaming, structured JSON schema, instant Call.cancel()
+│   │   ├── GeminiClient.kt       # OkHttp REST + SSE streaming, maxOutputTokens=8192, strict JSON schema, instant Call.cancel()
 │   │   ├── AgentPromptBuilder.kt # Oracle-aware system prompt & lean per-step prompt formatter
-│   │   └── AgentEngine.kt        # Observe -> Decide -> Act loop, Oracle Tab Relay, batching, escalation, loop breaker
+│   │   └── AgentEngine.kt        # Observe -> Decide -> Act loop, Background Oracle Relay + fallback, Natural pacing, loop breaker
 │   ├── browser/
 │   │   ├── AdBlocker.kt          # Zero-regex O(domain-labels) HashSet blocker
 │   │   ├── AgentWebView.kt       # Pull-to-refresh & edge-swipe Back/Forward WebView
 │   │   ├── SearchSuggestionsProvider.kt
-│   │   └── WebViewController.kt  # Warm WebView pool, DOM cache, JS + Oracle bridge, JPEG screenshot, downloads
+│   │   └── WebViewController.kt  # Warm WebView pool, Oracle readiness wait, cancellable Natural click/type/scroll, JPEG screenshots
 │   ├── data/
-│   │   ├── Models.kt             # AppSettings (v1.1 defaults), OracleRelayMode, AiChatDetector, BrowserTab
+│   │   ├── Models.kt             # AppSettings (v1.2), OracleRelayMode, InteractionSpeed, AiChatDetector, BrowserTab
 │   │   ├── SecureKeyStore.kt     # Android Keystore EncryptedSharedPreferences (AES-256-GCM)
-│   │   ├── SettingsRepository.kt # Reactive settings, legacy model migration, midnight-Pacific quota tracker
+│   │   ├── SettingsRepository.kt # Reactive settings, legacy 2.5 migration, midnight-Pacific quota tracker
 │   │   ├── BrowserDatabase.kt    # SQLiteOpenHelper v2 (history, bookmarks, downloads, recent tasks, saved_tabs + is_oracle)
 │   │   └── BrowserRepository.kt  # Coroutine-backed StateFlow repository
 │   └── ui/
-│       ├── BrowserViewModel.kt   # State orchestration, hoisted draft text, Oracle tab persistence, AgentTabNavigator
+│       ├── BrowserViewModel.kt   # State orchestration, hoisted draft text, Oracle tab persistence (blocks incognito), AgentTabNavigator
 │       ├── theme/Theme.kt        # Dark-first Obsidian/Comet palette + bundled NotoSansArabic font
 │       └── components/           # BrowserChrome, AgentPanel, TabSwitcher, Menu, Library, Settings, Onboarding
 ```
-
-### Supported Action Schema
-| Action | Parameters | Behavior |
-|---|---|---|
-| `click` | `element_id` | Scrolls into view, highlights, dispatches pointer/mouse/click events |
-| `type` | `element_id`, `text`, `press_enter?` | React/Vue-safe native setter (resets `_valueTracker`) + `input`/`change` |
-| `select` | `element_id`, `value` | Matches `<select>` option by value or visible text |
-| `check` | `element_id`, `checked` | Sets checkbox/radio/switch state |
-| `scroll` | `direction`, `amount` | Smoothly scrolls viewport (`up`/`down`/`left`/`right`, `small`/`medium`/`large`/`top`/`bottom`) |
-| `scroll_to` | `element_id` | Smoothly scrolls element to center |
-| `navigate` | `url` | Loads URL in active tab |
-| `back` / `forward` / `reload` | — | Standard browser navigation |
-| `new_tab` | `url` | Opens URL in a new tab and switches to it |
-| `switch_tab` | `tab_index` | Switches to 0-based open tab index |
-| `close_tab` | — | Closes current tab |
-| `wait_for` | `selector_or_text`, `timeout_ms` | Polls for CSS selector or text substring (capped at `8000ms`) |
-| `extract` | `what` | Extracts prices, tables, links, or keyword-matched content into agent memory |
-| `screenshot` | — | Forces a compressed JPEG screenshot (`<=768px`, JPEG 60) on the next step |
-| `ask_oracle` | `question`, `context?` | Switches to Oracle tab, submits question, waits for complete reply, extracts text, returns to target tab with `ORACLE ANSWER:` |
-| `ask_user` | `question` | Pauses loop and prompts user in the agent panel, then resumes with their reply |
-| `done` | `summary` | Finishes the task and displays the copyable/shareable final summary card |
-
-### Oracle Completion Detection
-After submitting a prompt to the Oracle tab and verifying submission (composer cleared, new message appeared, or generating indicator active — with an automatic one-time retry switching between Send-button click and Enter keypress), `AgentEngine` polls `window.__agentOraclePollState(baseline)` every `650ms`:
-1. Clicks any visible **"Continue generating"** / **"ادامه تولید"** button automatically and resets the stability timer.
-2. Checks for active generating indicators (visible Stop button / `data-testid*="stop"`, `aria-busy="true"`, `[data-is-streaming="true"]`, `.result-streaming`, loading bars).
-3. Extracts clean text from the latest assistant container (tiered heuristics: explicit assistant selectors → newly added/changed main-column text, stripping buttons/SVGs/copy/regenerate chrome while preserving code blocks and lists, capped at `20,000` chars).
-4. Marks the response complete only when **all four conditions hold**: elapsed time `>= 3s`, a newer non-empty response than the pre-submit baseline exists, no generating indicator is visible, and the extracted text has remained byte-identical for at least `2.5s`.
-5. Honors the **Stop** button immediately via coroutine cancellation and falls back gracefully on timeout by returning whatever partial response was generated.
-
----
-
-## Getting & Configuring Your Gemini API Key
-
-1. Open [Google AI Studio](https://aistudio.google.com/apikey) from Onboarding or Settings.
-2. Create or copy a Gemini API key and paste it in **Settings → Gemini API Key**.
-3. Tap **Test Connection** to verify latency and model IDs.
-- **Default Fast model:** `gemini-3.5-flash-lite`
-- **Default Smart (escalation) model:** `gemini-helium`
-- Both model IDs are editable in Settings; HTTP 429 quota hits automatically fall back to the other configured model and display the countdown to midnight Pacific quota reset.
 
 ---
 
 ## Known Limitations (Honest List)
 
-1. **Oracle Tab AI Chat Heuristics & What Could Break:**
-   - The generic composer, send-button, generating-indicator, and assistant-message heuristics in `assets/agent_dom.js` were designed and audited against the DOM structures of **DeepSeek (`chat.deepseek.com`), ChatGPT (`chatgpt.com`), Gemini Web (`gemini.google.com`), Claude (`claude.ai`), Perplexity, Poe, and Qwen**.
-   - Because web AI apps frequently ship frontend redesigns or obfuscated CSS class names, a site could break detection if it: (a) uses a non-standard custom canvas/WebGL editor instead of `<textarea>` / `contenteditable`, (b) renders a Thinking/Reasoning accordion that pauses text output for `>2.5s` *without* showing a Stop button or `aria-busy` indicator (which could cause early extraction of only the thinking block), (c) shows a Cloudflare Turnstile / login wall / rate-limit modal instead of answering, or (d) nests the entire chat inside a cross-origin `<iframe>`.
-   - When an Oracle call fails, the error is surfaced clearly in the panel and passed back to the agent loop so it can retry once or fall back to answering itself.
-2. **Incognito cookie isolation on Android `WebView`:** Android's system `WebView` shares a single process-wide `CookieManager`. Incognito tabs disable history recording, HTTP cache, database storage, third-party cookies, and tab persistence, and clear `WebStorage` on close, but first-party cookies set inside an incognito tab cannot be isolated into a separate cookie jar without embedding a custom browser engine (GeckoView/Chromium).
-3. **Cross-origin `<iframe>` access:** While same-origin iframes are now observed in v1.1.0, browser Same-Origin Policy still prevents JS injection inside cross-origin iframes (such as third-party payment widgets or embedded CAPTCHAs).
-4. **Hard-coded `target=_blank` pop-up login windows:** OAuth pop-ups relying on `window.opener` may require temporarily toggling off the site's ad/pop-up shield in the address bar.
-5. **Gradle Wrapper JAR:** `gradle/wrapper/gradle-wrapper.jar` is omitted to avoid binary blobs in source; `.github/workflows/build.yml` runs `gradle wrapper --gradle-version 8.9` automatically before `./gradlew assembleDebug`.
+1. **Sites that pause when not focused/covered:** Even though the hidden Oracle WebView remains `View.VISIBLE` and reports `document.visibilityState === 'visible'`, some web apps gate rendering or focus behavior on `document.hasFocus()`, `IntersectionObserver` / compositor frame callbacks, or Cloudflare Turnstile challenges. When that happens, background relay detects the stall (either unverified submit or 12s with zero generating/response activity) and automatically falls back to switching visibly to the Oracle tab for that call.
+2. **Oracle AI chat frontend changes:** Heuristics target DeepSeek, ChatGPT, Gemini Web, Claude, Perplexity, Poe, and Qwen. A major site redesign using a custom canvas editor, cross-origin iframe chat, or a silent reasoning pause `>2.5s` without a Stop/busy indicator can affect extraction. Any failure is surfaced clearly and passed back to the agent loop.
+3. **Natural Interaction & React/custom editors:** Natural typing dispatches real `keydown`/`keypress`/`input`/`keyup` events and updates React's `_valueTracker` / `contenteditable` via `execCommand('insertText')`, which covers standard HTML forms, React, Vue, and ProseMirror/Quill. Highly customized canvas-based editors (e.g. Google Docs canvas mode) cannot receive standard DOM text input.
+4. **Incognito cookie isolation on Android `WebView`:** Android's system `WebView` shares a single process-wide `CookieManager` across tabs. Incognito tabs disable history, HTTP cache, database storage, third-party cookies, and tab persistence (and cannot be marked as Oracle), but first-party cookie isolation requires a custom browser engine (GeckoView/Chromium).
+5. **Cross-origin `<iframe>` access:** Same-origin iframes are observed and interactive, while cross-origin iframes remain protected by browser Same-Origin Policy.
+6. **Gradle Wrapper JAR:** Omitted to avoid binary JAR blobs in source; `.github/workflows/build.yml` runs `gradle wrapper --gradle-version 8.9` automatically before `./gradlew assembleDebug`.
 
 ---
 
-## Manual Testing Checklist (v1.1.0)
+## Manual Testing Checklist (v1.2.0)
 
-- [ ] **Onboarding title & insets:** Fresh install on a notched/punch-hole phone shows the "Agent Browser" icon and headline cleanly below the status bar with zero clipping; audit Settings, Tabs, History, Bookmarks, Downloads, and Omnibox too.
-- [ ] **Task input typing visibility:** Open the Agent Panel in both Dark and Light themes (and Persian RTL). Tap the task box so the keyboard opens: verify typed text is crisp and readable, multi-line text wraps and scrolls cleanly up to 5 lines, the field stays fully above the keyboard, and collapsing/reopening the sheet preserves your draft.
-- [ ] **Model defaults & migration:** Fresh install shows `gemini-3.5-flash-lite` (Fast) and `gemini-helium` (Smart). Upgrading over v1.0 automatically migrates `gemini-2.5-flash-lite` / `gemini-2.5-flash` while keeping custom model IDs intact.
-- [ ] **Mark DeepSeek (or ChatGPT/Gemini/Claude) as Oracle:** Log into DeepSeek in Tab #1, long-press it in Tab Switcher (or use Menu / Agent Panel bar), confirm the **ORACLE** badge appears in both Tab Switcher and Address Bar, restart the app, and confirm the Oracle mark persists (and clears cleanly with a notice if closed).
-- [ ] **Manual "Ask Oracle" test:** Switch to Tab #2, open the Agent Panel, type a question, tap **Ask Oracle**, watch it switch to Tab #1, submit, show live `"Waiting for Oracle answer… Xs"` status, return to Tab #2, and display the full copyable answer card. Test tapping **Stop** mid-wait to verify immediate cancellation.
-- [ ] **End-to-end Oracle relay task:** Open a quiz/questions page on Tab #2 with DeepSeek marked as Oracle on Tab #1. Ask the agent to answer the questions on the page. Confirm the agent calls `ask_oracle` (batching related questions), receives `ORACLE ANSWER:`, returns to Tab #2, fills/selects the answers, and finishes cleanly.
-- [ ] **Instant Stop on API call:** Start a task and tap **Stop** while `"Thinking…"` is active; verify it halts immediately without waiting for network timeout.
+- [ ] **Background Oracle relay from another tab:** Mark Tab #1 (e.g. DeepSeek, logged in) as Oracle, open a question/form page on Tab #2, and run an agent task. Confirm your screen NEVER switches away from Tab #2 while the panel reports `"Asking Oracle…"`, `"Waiting for Oracle answer… Xs"`, `"Got answer (… chars), filling…"` and fills Tab #2.
+- [ ] **`document.hidden` check on target tab:** On Tab #2, open a page that logs `visibilitychange` / `document.hidden` (or run a countdown timer page), trigger a background Oracle relay, and verify `document.hidden` stays `false` with zero `visibilitychange` events fired.
+- [ ] **Manual "Ask Oracle" in background:** From Tab #2, open Agent Panel, type a question, tap **Ask Oracle**. Verify no tab switch occurs and the answer card appears in the panel with Copy working. Tap **Stop** during a second query and confirm immediate cancellation.
+- [ ] **Background fallback & toggle OFF:** Toggle **Background Oracle relay** OFF in Settings and confirm it uses visible tab switching (returning to Tab #2 afterward). Toggle back ON and test with an unlogged/broken Oracle page to verify the fallback notice (`"Background relay failed, switching to Oracle tab…"`).
+- [ ] **Natural interaction on a form:** With **Natural interaction** ON (Natural speed), ask the agent to fill a multi-field form and submit. Verify smooth scrolling, visible character-by-character typing (with `"Typing… X%"` progress on long text), pointer movement before clicks, and natural pauses. Tap **Stop** mid-typing to confirm instant interruption.
+- [ ] **Natural interaction OFF:** Toggle **Natural interaction** OFF in Settings and repeat — confirm instant v1.1.0 fills and clicks with zero artificial delays.

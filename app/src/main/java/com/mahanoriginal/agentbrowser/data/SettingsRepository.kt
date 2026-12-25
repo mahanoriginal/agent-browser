@@ -106,7 +106,6 @@ class SettingsRepository(
         val savedFast = prefs.getString("fast_model", null)?.trim()
         val savedSmart = prefs.getString("smart_model", null)?.trim()
 
-        // Automatically migrate legacy v1.0 dead defaults while preserving any custom user model IDs
         var migrated = false
         val resolvedFast = when {
             savedFast.isNullOrBlank() -> AppSettings.DEFAULT_FAST_MODEL
@@ -139,9 +138,13 @@ class SettingsRepository(
                 ?.let { runCatching { ScreenshotMode.valueOf(it) }.getOrNull() } ?: ScreenshotMode.AUTO,
             oracleRelayMode = prefs.getString("oracle_relay_mode", OracleRelayMode.AUTO.name)
                 ?.let { runCatching { OracleRelayMode.valueOf(it) }.getOrNull() } ?: OracleRelayMode.AUTO,
+            backgroundOracleRelay = prefs.getBoolean("background_oracle_relay", true),
             oracleTimeoutSec = prefs.getInt("oracle_timeout_sec", 180).coerceIn(30, 300),
             oracleTabId = prefs.getString("oracle_tab_id", null)?.takeIf { it.isNotBlank() },
             oracleTabUrl = prefs.getString("oracle_tab_url", null)?.takeIf { it.isNotBlank() },
+            naturalInteraction = prefs.getBoolean("natural_interaction", true),
+            interactionSpeed = prefs.getString("interaction_speed", InteractionSpeed.NATURAL.name)
+                ?.let { runCatching { InteractionSpeed.valueOf(it) }.getOrNull() } ?: InteractionSpeed.NATURAL,
             stepBudget = prefs.getInt("step_budget", 60).coerceIn(5, 250),
             confirmBeforeSubmit = prefs.getBoolean("confirm_before_submit", false),
             searchEngine = prefs.getString("search_engine", SearchEngine.GOOGLE.name)
@@ -163,9 +166,12 @@ class SettingsRepository(
             .putString("smart_model", s.smartModel.trim().ifBlank { AppSettings.DEFAULT_SMART_MODEL })
             .putString("screenshot_mode", s.screenshotMode.name)
             .putString("oracle_relay_mode", s.oracleRelayMode.name)
+            .putBoolean("background_oracle_relay", s.backgroundOracleRelay)
             .putInt("oracle_timeout_sec", s.oracleTimeoutSec.coerceIn(30, 300))
             .putString("oracle_tab_id", s.oracleTabId)
             .putString("oracle_tab_url", s.oracleTabUrl)
+            .putBoolean("natural_interaction", s.naturalInteraction)
+            .putString("interaction_speed", s.interactionSpeed.name)
             .putInt("step_budget", s.stepBudget)
             .putBoolean("confirm_before_submit", s.confirmBeforeSubmit)
             .putString("search_engine", s.searchEngine.name)

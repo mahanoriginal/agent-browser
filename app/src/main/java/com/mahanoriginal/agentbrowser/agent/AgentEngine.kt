@@ -2,6 +2,7 @@ package com.mahanoriginal.agentbrowser.agent
 
 import com.mahanoriginal.agentbrowser.browser.WebViewController
 import com.mahanoriginal.agentbrowser.data.BrowserTab
+import com.mahanoriginal.agentbrowser.data.InteractionSpeed
 import com.mahanoriginal.agentbrowser.data.OracleRelayMode
 import com.mahanoriginal.agentbrowser.data.ScreenshotMode
 import com.mahanoriginal.agentbrowser.data.SettingsRepository
@@ -9,8 +10,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +30,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.text.NumberFormat
 import java.util.Locale
+import kotlin.random.Random
 
 interface AgentTabNavigator {
     fun getTabs(): List<BrowserTab>
@@ -35,6 +38,7 @@ interface AgentTabNavigator {
     fun getActiveTabId(): String
     fun getOracleTabId(): String?
     fun getOracleTabIndex(): Int?
+    fun ensureOracleAttachedInBackground()
     fun navigateActiveTab(url: String)
     fun openNewTabAndSwitch(url: String): String
     fun switchToTab(index: Int): Boolean
@@ -112,7 +116,9 @@ class AgentEngine(
             try {
                 runLoop(trimmed, startTimeMs)
             } catch (_: CancellationException) {
-                webViewController.clearHighlight(tabNavigator.getActiveTabId())
+                withContext(NonCancellable) {
+                    runCatching { webViewController.clearHighlight(tabNavigator.getActiveTabId()) }
+                }
                 _state.update {
                     if (it.status == AgentRunStatus.RUNNING ||
                         it.status == AgentRunStatus.WAITING_FOR_USER ||
@@ -127,7 +133,9 @@ class AgentEngine(
                     } else it
                 }
             } catch (e: Exception) {
-                webViewController.clearHighlight(tabNavigator.getActiveTabId())
+                withContext(NonCancellable) {
+                    runCatching { webViewController.clearHighlight(tabNavigator.getActiveTabId()) }
+                }
                 _state.update {
                     it.copy(
                         status = AgentRunStatus.ERROR,
@@ -144,8 +152,8 @@ class AgentEngine(
 
     /**
      * Manual "Ask Oracle" button in the Agent Panel: sends the user's typed text directly
-     * to the marked Oracle tab, waits for completion, returns to the original tab, and shows
-     * the extracted answer in the panel without starting a full agent run.
+     * to the marked Oracle tab (in the background by default when Background Oracle Relay is ON),
+     * waits for completion, and shows the extracted answer in the panel without starting a full run.
      */
     fun askOracleDirectly(question: String) {
         val trimmed = question.trim()
@@ -176,7 +184,7 @@ class AgentEngine(
 
         manualOracleJob = scope.launch(Dispatchers.Default) {
             try {
-                val outcome = executeOracleRelay(question = trimmed, context = null, returnToTarget = true)
+                val outcome = executeOracleRelay(question = trimmed, context = null, isAutonomousRun = false)
                 if (outcome.success) {
                     _state.update {
                         it.copy(
@@ -241,9 +249,9 @@ class AgentEngine(
         manualOracleJob?.cancel()
         timerJob?.cancel()
         val tabId = runCatching { tabNavigator.getActiveTabId() }.getOrNull()
-        if (tabId != null) scope.launch { webViewController.clearHighlight(tabId) }
+        if (tabId != null) scope.launch { runCatching { webViewController.clearHighlight(tabId) } }
         val oracleId = runCatching { tabNavigator.getOracleTabId() }.getOrNull()
-        if (oracleId != null && oracleId != tabId) scope.launch { webViewController.clearHighlight(oracleId) }
+        if (oracleId != null && oracleId != tabId) scope.launch { runCatching { webViewController.clearHighlight(oracleId) } }
 
         _state.update {
             val resetStatus = if (it.status == AgentRunStatus.RUNNING ||
@@ -281,10 +289,19 @@ class AgentEngine(
         budgetContinueDeferred?.complete(extraSteps)
     }
 
+    /**
+     * Executes an Oracle relay call.
+     * - When `backgroundOracleRelay` is ON (default) and the Oracle tab is not the active tab,
+     *   operates directly on the hidden-but-attached Oracle WebView without switching tabs
+     *   (target tab stays visible, `document.hidden === false`, no visibilitychange/blur).
+     * - If background submission/verification fails or stalls with no activity during the grace
+     *   period, automatically falls back to visible tab switching for that one call so reliability wins.
+     * - When `backgroundOracleRelay` is OFF, uses the v1.1.0 visible tab-switch flow.
+     */
     private suspend fun executeOracleRelay(
         question: String,
         context: String?,
-        returnToTarget: Boolean
+        isAutonomousRun: Boolean
     ): OracleRelayOutcome {
         val oracleTabId = tabNavigator.getOracleTabId()
             ?: return OracleRelayOutcome(
@@ -292,15 +309,21 @@ class AgentEngine(
                 error = "No Oracle tab is marked. Mark an AI chat tab (DeepSeek, ChatGPT, Gemini, Claude) as Oracle first."
             )
 
+        val settings = settingsRepository.settings.value
         val targetTabId = tabNavigator.getActiveTabId()
         val targetTabIndex = tabNavigator.getActiveTabIndex()
-        val switchedAway = oracleTabId != targetTabId
+        val isOracleAlreadyActive = oracleTabId == targetTabId
+        val useBackgroundFirst = settings.backgroundOracleRelay && !isOracleAlreadyActive
 
         val fullPrompt = if (!context.isNullOrBlank()) {
             "Context:\n${context.trim()}\n\nQuestion:\n${question.trim()}"
         } else {
             question.trim()
         }
+
+        // Track whether WE visibly switched the user to the Oracle tab (for OFF mode or fallback).
+        // Only when we visibly switched do we switch back on exit — never yank user if they switched manually.
+        var weVisiblySwitched = false
 
         try {
             _state.update {
@@ -312,51 +335,55 @@ class AgentEngine(
                 )
             }
 
-            if (switchedAway) {
-                withContext(Dispatchers.Main) {
-                    tabNavigator.switchToTabById(oracleTabId)
-                }
-                // Give Compose AndroidView a brief moment to attach the Oracle WebView and ensure it's settled
-                delay(220L)
-                webViewController.waitForPageSettle(oracleTabId, maxWaitMs = 2500L)
-            }
-
-            // Ensure Oracle WebView exists even if tab was never opened since restart
+            // 1. Ensure Oracle WebView exists FIRST (fixes v1.1.0 ordering bug on cold restart)
             val oracleTabObj = tabNavigator.getTabs().firstOrNull { it.id == oracleTabId }
             if (oracleTabObj != null) {
                 withContext(Dispatchers.Main) {
                     webViewController.getOrCreateWebView(oracleTabObj)
                 }
             }
-            webViewController.ensureRuntimeInjected(oracleTabId)
 
-            val baseline = webViewController.oracleSnapshot(oracleTabId)
-
-            // Submit question (preferred method: auto = enabled send button, else Enter)
-            val firstSubmit = webViewController.oracleSubmit(oracleTabId, fullPrompt, "auto")
-            if (!firstSubmit.ok) {
-                return OracleRelayOutcome(success = false, error = firstSubmit.message)
+            if (useBackgroundFirst) {
+                // Keep user on target tab; ensure Oracle WebView is attached in background layer
+                withContext(Dispatchers.Main) {
+                    tabNavigator.ensureOracleAttachedInBackground()
+                }
+                delay(180L)
+            } else if (!isOracleAlreadyActive) {
+                // Visible switching mode (setting OFF)
+                weVisiblySwitched = true
+                withContext(Dispatchers.Main) {
+                    tabNavigator.switchToTabById(oracleTabId)
+                }
+                delay(220L)
             }
 
-            delay(480L)
-            var verified = webViewController.oracleVerifySubmitted(oracleTabId, baseline)
-            if (!verified.submitted) {
-                val altMethod = if (firstSubmit.methodUsed == "button") "enter" else "button"
+            // Wait for actual page load & composer readiness (especially important for cold-restored Oracle tabs)
+            webViewController.waitForOracleReady(oracleTabId, maxWaitMs = 15_000L)
+            webViewController.ensureRuntimeInjected(oracleTabId)
+
+            var baseline = webViewController.oracleSnapshot(oracleTabId)
+            var submitResult = submitAndVerifyOracle(oracleTabId, fullPrompt, baseline)
+
+            // Fallback: if background submission/verification failed, switch visibly for this one call and retry
+            if (!submitResult.first && useBackgroundFirst && !weVisiblySwitched) {
                 _state.update {
-                    it.copy(
-                        currentActionLabel = "Retrying Oracle submit ($altMethod)…",
-                        oracleRelayStatus = "Retrying Oracle submit…"
-                    )
+                    val msg = "Background relay failed, switching to Oracle tab…"
+                    it.copy(currentActionLabel = msg, oracleRelayStatus = msg)
                 }
-                val retrySubmit = webViewController.oracleSubmit(oracleTabId, fullPrompt, altMethod)
-                delay(550L)
-                verified = webViewController.oracleVerifySubmitted(oracleTabId, baseline)
-                if (!retrySubmit.ok && !verified.submitted) {
-                    return OracleRelayOutcome(
-                        success = false,
-                        error = "Typed question into Oracle tab, but could not verify submission (${retrySubmit.message})."
-                    )
+                weVisiblySwitched = true
+                withContext(Dispatchers.Main) {
+                    tabNavigator.switchToTabById(oracleTabId)
                 }
+                delay(280L)
+                webViewController.waitForOracleReady(oracleTabId, maxWaitMs = 10_000L)
+                webViewController.ensureRuntimeInjected(oracleTabId)
+                baseline = webViewController.oracleSnapshot(oracleTabId)
+                submitResult = submitAndVerifyOracle(oracleTabId, fullPrompt, baseline)
+            }
+
+            if (!submitResult.first) {
+                return OracleRelayOutcome(success = false, error = submitResult.second)
             }
 
             webViewController.clearHighlight(oracleTabId)
@@ -364,15 +391,17 @@ class AgentEngine(
             // Poll until completion: unchanged text >= 2.5s AND no generating indicator AND elapsed >= 3s
             val timeoutSec = settingsRepository.settings.value.oracleTimeoutSec.coerceIn(30, 300)
             val timeoutMs = timeoutSec * 1000L
+            val bgGraceMs = 12_000L
             val pollStartMs = System.currentTimeMillis()
 
             var lastSeenText = ""
             var lastChangeMs = pollStartMs
             var sawNewResponse = false
+            var sawAnyActivity = false
             var everPartial = false
 
             while (true) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                currentCoroutineContext().ensureActive()
                 val now = System.currentTimeMillis()
                 val elapsedMs = now - pollStartMs
                 val elapsedSec = (elapsedMs / 1000L).toInt()
@@ -388,17 +417,17 @@ class AgentEngine(
                 val poll = webViewController.oraclePollState(oracleTabId, baseline)
 
                 if (poll.clickedContinue) {
+                    sawAnyActivity = true
                     lastChangeMs = System.currentTimeMillis()
                     _state.update {
-                        it.copy(
-                            currentActionLabel = "Clicked Continue generating… ${elapsedSec}s",
-                            oracleRelayStatus = "Clicked Continue generating… ${elapsedSec}s"
-                        )
+                        val msg = "Clicked Continue generating… ${elapsedSec}s"
+                        it.copy(currentActionLabel = msg, oracleRelayStatus = msg)
                     }
                 }
 
                 if (poll.isNewResponse && poll.lastAssistantText.isNotBlank()) {
                     sawNewResponse = true
+                    sawAnyActivity = true
                     if (poll.lastAssistantText != lastSeenText) {
                         lastSeenText = poll.lastAssistantText
                         lastChangeMs = System.currentTimeMillis()
@@ -406,7 +435,30 @@ class AgentEngine(
                 }
 
                 if (poll.isGenerating) {
+                    sawAnyActivity = true
                     lastChangeMs = System.currentTimeMillis()
+                }
+
+                // Background stall fallback: if 12s elapsed in background mode with zero generating
+                // indicator and zero response text, bring Oracle tab to front to wake up any throttled site
+                if (useBackgroundFirst && !weVisiblySwitched && !sawAnyActivity && elapsedMs >= bgGraceMs) {
+                    _state.update {
+                        val msg = "Background relay failed, switching to Oracle tab…"
+                        it.copy(currentActionLabel = msg, oracleRelayStatus = msg)
+                    }
+                    weVisiblySwitched = true
+                    withContext(Dispatchers.Main) {
+                        tabNavigator.switchToTabById(oracleTabId)
+                    }
+                    delay(350L)
+                    // Check if submission hadn't really triggered while hidden; if so, submit once visibly
+                    val checkAfterWake = webViewController.oracleVerifySubmitted(oracleTabId, baseline)
+                    if (!checkAfterWake.submitted) {
+                        baseline = webViewController.oracleSnapshot(oracleTabId)
+                        submitAndVerifyOracle(oracleTabId, fullPrompt, baseline)
+                    }
+                    lastChangeMs = System.currentTimeMillis()
+                    continue
                 }
 
                 val stableForMs = System.currentTimeMillis() - lastChangeMs
@@ -440,14 +492,17 @@ class AgentEngine(
             }
 
             _state.update {
-                val returnLabel = if (switchedAway && returnToTarget) {
-                    "Got answer (${formatCount(finalText.length)} chars), returning to tab #${targetTabIndex + 1}"
-                } else {
-                    "Got Oracle answer (${formatCount(finalText.length)} chars)"
+                val statusLabel = when {
+                    weVisiblySwitched && isAutonomousRun ->
+                        "Got answer (${formatCount(finalText.length)} chars), returning to tab #${targetTabIndex + 1}"
+                    isAutonomousRun ->
+                        "Got answer (${formatCount(finalText.length)} chars), filling…"
+                    else ->
+                        "Got Oracle answer (${formatCount(finalText.length)} chars)"
                 }
                 it.copy(
-                    currentActionLabel = returnLabel,
-                    oracleRelayStatus = returnLabel,
+                    currentActionLabel = statusLabel,
+                    oracleRelayStatus = statusLabel,
                     lastOracleAnswer = finalText,
                     oracleAnswerPartial = everPartial
                 )
@@ -457,7 +512,8 @@ class AgentEngine(
         } finally {
             withContext(NonCancellable) {
                 runCatching { webViewController.clearHighlight(oracleTabId) }
-                if (switchedAway && returnToTarget) {
+                // Only switch back if WE visibly switched away AND user is still on the Oracle tab
+                if (weVisiblySwitched && tabNavigator.getActiveTabId() == oracleTabId) {
                     withContext(Dispatchers.Main) {
                         tabNavigator.switchToTabById(targetTabId)
                     }
@@ -465,6 +521,48 @@ class AgentEngine(
                 }
             }
         }
+    }
+
+    private suspend fun submitAndVerifyOracle(
+        oracleTabId: String,
+        fullPrompt: String,
+        baseline: OracleBaseline
+    ): Pair<Boolean, String> {
+        val firstSubmit = webViewController.oracleSubmit(oracleTabId, fullPrompt, "auto")
+        if (!firstSubmit.ok) {
+            return false to firstSubmit.message
+        }
+
+        delay(480L)
+        var verified = webViewController.oracleVerifySubmitted(oracleTabId, baseline)
+        if (!verified.submitted && verified.composerCleared) {
+            // Composer emptied: question almost certainly submitted, verification just
+            // couldn't see evidence (virtualized list / icon-only stop button).
+            // Poll for the answer instead of re-typing (which would double-send).
+            return true to "Submitted (unverified, polling)"
+        }
+        if (!verified.submitted) {
+            val altMethod = if (firstSubmit.methodUsed == "button") "enter" else "button"
+            _state.update {
+                it.copy(
+                    currentActionLabel = "Retrying Oracle submit ($altMethod)…",
+                    oracleRelayStatus = "Retrying Oracle submit…"
+                )
+            }
+            val retrySubmit = webViewController.oracleSubmit(oracleTabId, fullPrompt, altMethod)
+            delay(550L)
+            verified = webViewController.oracleVerifySubmitted(oracleTabId, baseline)
+            if (!retrySubmit.ok && !verified.submitted) {
+                return false to "Typed question into Oracle tab, but could not verify submission (${retrySubmit.message})."
+            }
+            if (!verified.submitted && verified.composerCleared) {
+                return true to "Submitted (unverified, polling)"
+            }
+            if (!verified.submitted) {
+                return false to "Could not verify message submission on the Oracle tab."
+            }
+        }
+        return true to "Submitted"
     }
 
     private suspend fun runLoop(task: String, startTimeMs: Long) {
@@ -483,6 +581,7 @@ class AgentEngine(
         var lastOracleObservation: String? = null
         var fastModelExhausted = false
         var smartModelExhausted = false
+        var lastObservedUrl = ""
 
         while (true) {
             if (stepNumber >= stepBudget) {
@@ -508,6 +607,9 @@ class AgentEngine(
 
             _state.update { it.copy(stepCount = stepNumber, stepBudget = stepBudget, currentActionLabel = "Observing page…") }
             val snapshot = webViewController.observePage(activeTabId)
+
+            val isNewPage = snapshot.url.isNotBlank() && snapshot.url != lastObservedUrl
+            lastObservedUrl = snapshot.url
 
             val shouldAttachScreenshot = when (settings.screenshotMode) {
                 ScreenshotMode.ALWAYS -> true
@@ -674,17 +776,38 @@ class AgentEngine(
                 loopCounts[batchSig] = 0
             }
 
+            // Natural Interaction: brief proportional reading pause when landing on a brand-new page
+            val liveSettings = settingsRepository.settings.value
+            val naturalOn = liveSettings.naturalInteraction
+            val speed = liveSettings.interactionSpeed
+            val firstActionType = actions.first().type.lowercase().trim()
+            if (naturalOn && isNewPage && firstActionType !in setOf("done", "ask_oracle", "ask_user", "screenshot", "extract")) {
+                val readPause = computeReadingPauseMs(snapshot.text.length, speed)
+                if (readPause > 0L) {
+                    _state.update { it.copy(currentActionLabel = "Reading page…") }
+                    delay(readPause)
+                }
+            }
+
             val executedDescriptions = mutableListOf<String>()
             val executedTypes = mutableListOf<String>()
             val outcomeParts = mutableListOf<String>()
             var batchAllSucceeded = true
             var shouldWaitSettle = false
 
-            for (action in actions) {
+            for ((actionIdx, action) in actions.withIndex()) {
+                currentCoroutineContext().ensureActive()
                 val type = action.type.lowercase().trim()
                 val label = action.humanLabel()
                 executedTypes.add(type)
                 executedDescriptions.add(label)
+
+                // Natural Interaction: randomized think-pause between batched actions
+                if (naturalOn && actionIdx > 0 && type !in setOf("done", "extract", "screenshot")) {
+                    val pauseMs = computeInterActionPauseMs(type, speed)
+                    delay(pauseMs)
+                }
+
                 _state.update { it.copy(currentActionLabel = label) }
 
                 when (type) {
@@ -718,8 +841,7 @@ class AgentEngine(
                         val questionText = action.question?.trim().orEmpty()
                         if (relayMode == OracleRelayMode.NEVER) {
                             batchAllSucceeded = false
-                            val msg = "ORACLE ERROR: Oracle relay is disabled in Settings. Answer the question directly yourself."
-                            lastOracleObservation = msg
+                            lastOracleObservation = "ORACLE ERROR: Oracle relay is disabled in Settings. Answer the question directly yourself."
                             outcomeParts.add("Oracle disabled in Settings")
                             break
                         }
@@ -730,11 +852,20 @@ class AgentEngine(
                             break
                         }
 
+                        val relayTargetTabId = tabNavigator.getActiveTabId()
                         val outcome = executeOracleRelay(
                             question = questionText,
                             context = action.context,
-                            returnToTarget = true
+                            isAutonomousRun = true
                         )
+                        // Background relay is invisible, so the user may have switched
+                        // tabs during the wait. Return to the task's tab before acting.
+                        if (tabNavigator.getActiveTabId() != relayTargetTabId) {
+                            withContext(Dispatchers.Main) {
+                                tabNavigator.switchToTabById(relayTargetTabId)
+                            }
+                            delay(220L)
+                        }
                         if (outcome.success) {
                             val header = if (outcome.partial) "ORACLE ANSWER (PARTIAL - TIMEOUT):" else "ORACLE ANSWER:"
                             lastOracleObservation = "$header\n${outcome.answer}"
@@ -856,34 +987,51 @@ class AgentEngine(
                             outcomeParts.add("Missing element_id for click")
                             break
                         }
-                        if (settingsRepository.settings.value.confirmBeforeSubmit) {
-                            val metaRaw = webViewController.getElementMeta(tabNavigator.getActiveTabId(), elId)
-                            if (looksLikeFinalSubmit(label, metaRaw)) {
-                                val confirmDeferred = CompletableDeferred<Boolean>()
-                                submitConfirmDeferred = confirmDeferred
-                                _state.update {
-                                    it.copy(
-                                        status = AgentRunStatus.CONFIRMING_SUBMIT,
-                                        pendingSubmitDescription = "$label (element #$elId)"
-                                    )
-                                }
-                                val approved = confirmDeferred.await()
-                                _state.update {
-                                    it.copy(status = AgentRunStatus.RUNNING, pendingSubmitDescription = null)
-                                }
-                                if (!approved) {
-                                    outcomeParts.add("User cancelled submit action")
-                                    memoryNotes.add("User declined to execute: $label")
-                                    break
-                                }
+                        val metaRaw = if (settingsRepository.settings.value.confirmBeforeSubmit || naturalOn) {
+                            webViewController.getElementMeta(tabNavigator.getActiveTabId(), elId)
+                        } else null
+                        val isSubmitClick = looksLikeFinalSubmit(label, metaRaw)
+
+                        if (settingsRepository.settings.value.confirmBeforeSubmit && isSubmitClick) {
+                            val confirmDeferred = CompletableDeferred<Boolean>()
+                            submitConfirmDeferred = confirmDeferred
+                            _state.update {
+                                it.copy(
+                                    status = AgentRunStatus.CONFIRMING_SUBMIT,
+                                    pendingSubmitDescription = "$label (element #$elId)"
+                                )
+                            }
+                            val approved = confirmDeferred.await()
+                            _state.update {
+                                it.copy(status = AgentRunStatus.RUNNING, pendingSubmitDescription = null)
+                            }
+                            if (!approved) {
+                                outcomeParts.add("User cancelled submit action")
+                                memoryNotes.add("User declined to execute: $label")
+                                break
                             }
                         }
 
-                        val jsPayload = buildJsonObject {
-                            put("type", "click")
-                            put("elementId", elId)
-                        }.toString()
-                        val res = webViewController.executeJsAction(tabNavigator.getActiveTabId(), jsPayload)
+                        if (naturalOn && isSubmitClick) {
+                            // Longer natural hesitation before submit-type clicks
+                            delay(
+                                when (speed) {
+                                    InteractionSpeed.FAST -> Random.nextLong(220L, 420L)
+                                    InteractionSpeed.NATURAL -> Random.nextLong(420L, 820L)
+                                    InteractionSpeed.SLOW -> Random.nextLong(700L, 1200L)
+                                }
+                            )
+                        }
+
+                        val res = if (naturalOn) {
+                            webViewController.executeClickNatural(tabNavigator.getActiveTabId(), elId, speed)
+                        } else {
+                            val jsPayload = buildJsonObject {
+                                put("type", "click")
+                                put("elementId", elId)
+                            }.toString()
+                            webViewController.executeJsAction(tabNavigator.getActiveTabId(), jsPayload)
+                        }
                         outcomeParts.add(res.message)
                         if (!res.ok) {
                             batchAllSucceeded = false
@@ -899,19 +1047,35 @@ class AgentEngine(
                             outcomeParts.add("Missing element_id for type")
                             break
                         }
-                        val jsPayload = buildJsonObject {
-                            put("type", "type")
-                            put("elementId", elId)
-                            put("text", action.text.orEmpty())
-                            put("pressEnter", action.pressEnter == true)
-                        }.toString()
-                        val res = webViewController.executeJsAction(tabNavigator.getActiveTabId(), jsPayload)
+                        val textToType = action.text.orEmpty()
+                        val pressEnter = action.pressEnter == true
+
+                        val res = if (naturalOn) {
+                            webViewController.executeTypeNatural(
+                                tabId = tabNavigator.getActiveTabId(),
+                                elementId = elId,
+                                text = textToType,
+                                pressEnter = pressEnter,
+                                speed = speed,
+                                onProgress = { progMsg ->
+                                    _state.update { it.copy(currentActionLabel = progMsg) }
+                                }
+                            )
+                        } else {
+                            val jsPayload = buildJsonObject {
+                                put("type", "type")
+                                put("elementId", elId)
+                                put("text", textToType)
+                                put("pressEnter", pressEnter)
+                            }.toString()
+                            webViewController.executeJsAction(tabNavigator.getActiveTabId(), jsPayload)
+                        }
                         outcomeParts.add(res.message)
                         if (!res.ok) {
                             batchAllSucceeded = false
                             break
                         }
-                        if (action.pressEnter == true) {
+                        if (pressEnter) {
                             shouldWaitSettle = true
                             break
                         }
@@ -959,12 +1123,18 @@ class AgentEngine(
                     }
 
                     "scroll" -> {
-                        val jsPayload = buildJsonObject {
-                            put("type", "scroll")
-                            put("direction", action.direction ?: "down")
-                            put("amount", action.amount ?: "medium")
-                        }.toString()
-                        val res = webViewController.executeJsAction(tabNavigator.getActiveTabId(), jsPayload)
+                        val dir = action.direction ?: "down"
+                        val amt = action.amount ?: "medium"
+                        val res = if (naturalOn) {
+                            webViewController.executeScrollNatural(tabNavigator.getActiveTabId(), dir, amt, speed)
+                        } else {
+                            val jsPayload = buildJsonObject {
+                                put("type", "scroll")
+                                put("direction", dir)
+                                put("amount", amt)
+                            }.toString()
+                            webViewController.executeJsAction(tabNavigator.getActiveTabId(), jsPayload)
+                        }
                         outcomeParts.add(res.message)
                         shouldWaitSettle = true
                     }
@@ -1021,6 +1191,30 @@ class AgentEngine(
                 )
             )
             _state.update { it.copy(steps = steps.toList()) }
+        }
+    }
+
+    private fun computeReadingPauseMs(textLength: Int, speed: InteractionSpeed): Long {
+        val base = when (speed) {
+            InteractionSpeed.FAST -> 140L + (textLength / 18L)
+            InteractionSpeed.NATURAL -> 260L + (textLength / 7L)
+            InteractionSpeed.SLOW -> 420L + (textLength / 4L)
+        }
+        val cap = when (speed) {
+            InteractionSpeed.FAST -> 450L
+            InteractionSpeed.NATURAL -> 1500L
+            InteractionSpeed.SLOW -> 2600L
+        }
+        val jitter = Random.nextLong(-60L, 140L)
+        return (base + jitter).coerceIn(100L, cap)
+    }
+
+    private fun computeInterActionPauseMs(actionType: String, speed: InteractionSpeed): Long {
+        val isFieldEdit = actionType == "type" || actionType == "select" || actionType == "check"
+        return when (speed) {
+            InteractionSpeed.FAST -> if (isFieldEdit) Random.nextLong(140L, 320L) else Random.nextLong(180L, 380L)
+            InteractionSpeed.NATURAL -> if (isFieldEdit) Random.nextLong(320L, 780L) else Random.nextLong(420L, 1100L)
+            InteractionSpeed.SLOW -> if (isFieldEdit) Random.nextLong(620L, 1250L) else Random.nextLong(780L, 1650L)
         }
     }
 
