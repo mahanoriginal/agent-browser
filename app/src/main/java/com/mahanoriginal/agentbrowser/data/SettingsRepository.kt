@@ -39,6 +39,10 @@ class SettingsRepository(
         persistSettings(updated)
     }
 
+    fun setOracleTabMeta(tabId: String?, url: String?) {
+        updateSettings { it.copy(oracleTabId = tabId, oracleTabUrl = url) }
+    }
+
     fun toggleHostAdBlockWhitelist(host: String) {
         val normalized = host.lowercase().removePrefix("www.")
         if (normalized.isBlank()) return
@@ -99,13 +103,45 @@ class SettingsRepository(
     }
 
     private fun loadSettings(): AppSettings {
+        val savedFast = prefs.getString("fast_model", null)?.trim()
+        val savedSmart = prefs.getString("smart_model", null)?.trim()
+
+        // Automatically migrate legacy v1.0 dead defaults while preserving any custom user model IDs
+        var migrated = false
+        val resolvedFast = when {
+            savedFast.isNullOrBlank() -> AppSettings.DEFAULT_FAST_MODEL
+            savedFast.equals(AppSettings.LEGACY_FAST_MODEL, ignoreCase = true) -> {
+                migrated = true
+                AppSettings.DEFAULT_FAST_MODEL
+            }
+            else -> savedFast
+        }
+        val resolvedSmart = when {
+            savedSmart.isNullOrBlank() -> AppSettings.DEFAULT_SMART_MODEL
+            savedSmart.equals(AppSettings.LEGACY_SMART_MODEL, ignoreCase = true) -> {
+                migrated = true
+                AppSettings.DEFAULT_SMART_MODEL
+            }
+            else -> savedSmart
+        }
+
+        if (migrated) {
+            prefs.edit()
+                .putString("fast_model", resolvedFast)
+                .putString("smart_model", resolvedSmart)
+                .apply()
+        }
+
         return AppSettings(
-            fastModel = prefs.getString("fast_model", AppSettings.DEFAULT_FAST_MODEL)
-                ?.ifBlank { AppSettings.DEFAULT_FAST_MODEL } ?: AppSettings.DEFAULT_FAST_MODEL,
-            smartModel = prefs.getString("smart_model", AppSettings.DEFAULT_SMART_MODEL)
-                ?.ifBlank { AppSettings.DEFAULT_SMART_MODEL } ?: AppSettings.DEFAULT_SMART_MODEL,
+            fastModel = resolvedFast,
+            smartModel = resolvedSmart,
             screenshotMode = prefs.getString("screenshot_mode", ScreenshotMode.AUTO.name)
                 ?.let { runCatching { ScreenshotMode.valueOf(it) }.getOrNull() } ?: ScreenshotMode.AUTO,
+            oracleRelayMode = prefs.getString("oracle_relay_mode", OracleRelayMode.AUTO.name)
+                ?.let { runCatching { OracleRelayMode.valueOf(it) }.getOrNull() } ?: OracleRelayMode.AUTO,
+            oracleTimeoutSec = prefs.getInt("oracle_timeout_sec", 180).coerceIn(30, 300),
+            oracleTabId = prefs.getString("oracle_tab_id", null)?.takeIf { it.isNotBlank() },
+            oracleTabUrl = prefs.getString("oracle_tab_url", null)?.takeIf { it.isNotBlank() },
             stepBudget = prefs.getInt("step_budget", 60).coerceIn(5, 250),
             confirmBeforeSubmit = prefs.getBoolean("confirm_before_submit", false),
             searchEngine = prefs.getString("search_engine", SearchEngine.GOOGLE.name)
@@ -126,6 +162,10 @@ class SettingsRepository(
             .putString("fast_model", s.fastModel.trim().ifBlank { AppSettings.DEFAULT_FAST_MODEL })
             .putString("smart_model", s.smartModel.trim().ifBlank { AppSettings.DEFAULT_SMART_MODEL })
             .putString("screenshot_mode", s.screenshotMode.name)
+            .putString("oracle_relay_mode", s.oracleRelayMode.name)
+            .putInt("oracle_timeout_sec", s.oracleTimeoutSec.coerceIn(30, 300))
+            .putString("oracle_tab_id", s.oracleTabId)
+            .putString("oracle_tab_url", s.oracleTabUrl)
             .putInt("step_budget", s.stepBudget)
             .putBoolean("confirm_before_submit", s.confirmBeforeSubmit)
             .putString("search_engine", s.searchEngine.name)

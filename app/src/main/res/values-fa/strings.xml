@@ -23,6 +23,8 @@
     <string name="incognito">ناشناس</string>
     <string name="voice_input">ورودی صوتی</string>
     <string name="ask_agent_hint">بگویید دستیار در این صفحه چه کاری انجام دهد…</string>
+    <string name="oracle_tab">تب اوراکل (مغز)</string>
+    <string name="ask_oracle">پرسش از اوراکل</string>
     <string name="notification_channel_name">فعالیت مرورگر هوشمند</string>
     <string name="notification_channel_desc">اعلان‌ها برای تکمیل وظایف دستیار هوشمند و دانلود فایل‌ها.</string>
 </resources>

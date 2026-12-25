@@ -1,6 +1,9 @@
 package com.mahanoriginal.agentbrowser.agent
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -15,6 +18,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -50,6 +54,9 @@ class GeminiClient {
         .retryOnConnectionFailure(true)
         .build()
 
+    @Volatile
+    private var inFlightCall: Call? = null
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -57,6 +64,12 @@ class GeminiClient {
     }
 
     private val mediaTypeJson = "application/json; charset=utf-8".toMediaType()
+
+    /** Immediately aborts any in-flight Gemini HTTP request when the user taps Stop. */
+    fun cancelInFlightCall() {
+        runCatching { inFlightCall?.cancel() }
+        inFlightCall = null
+    }
 
     suspend fun decideNextStep(
         apiKey: String,
@@ -85,8 +98,16 @@ class GeminiClient {
                 .post(payload.toRequestBody(mediaTypeJson))
                 .build()
 
+            val call = httpClient.newCall(request)
+            inFlightCall = call
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    runCatching { call.cancel() }
+                }
+            }
+
             try {
-                httpClient.newCall(request).execute().use { response ->
+                call.execute().use { response ->
                     val code = response.code
                     if (code == 429) {
                         val errBody = response.body?.string().orEmpty()
@@ -123,6 +144,7 @@ class GeminiClient {
                     var lastPublishedStatus = ""
 
                     while (!source.exhausted()) {
+                        if (call.isCanceled()) throw CancellationException("Cancelled by user")
                         val line = source.readUtf8Line() ?: break
                         if (!line.startsWith("data:")) continue
                         val data = line.removePrefix("data:").trim()
@@ -164,16 +186,23 @@ class GeminiClient {
                         latencyMs = System.currentTimeMillis() - startMs
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: QuotaExceededException) {
                 throw e
             } catch (e: GeminiApiException) {
                 throw e
             } catch (e: TransientServerException) {
+                if (call.isCanceled()) throw CancellationException("Cancelled by user")
                 lastError = e
                 if (attempt < maxAttempts) delay(450L * attempt)
             } catch (e: IOException) {
+                if (call.isCanceled()) throw CancellationException("Cancelled by user")
                 lastError = e
                 if (attempt < maxAttempts) delay(400L * attempt)
+            } finally {
+                cancelHandle?.dispose()
+                if (inFlightCall === call) inFlightCall = null
             }
         }
 
@@ -331,7 +360,7 @@ class GeminiClient {
             "click", "type", "select", "check", "scroll", "scroll_to",
             "navigate", "back", "forward", "reload",
             "new_tab", "switch_tab", "close_tab",
-            "wait_for", "extract", "screenshot", "ask_user", "done"
+            "wait_for", "extract", "screenshot", "ask_oracle", "ask_user", "done"
         )
 
         private val ACTION_RESPONSE_SCHEMA: JsonObject = buildJsonObject {
@@ -384,6 +413,7 @@ class GeminiClient {
                             put("timeout_ms", buildJsonObject { put("type", "INTEGER"); put("nullable", true) })
                             put("what", buildJsonObject { put("type", "STRING"); put("nullable", true) })
                             put("question", buildJsonObject { put("type", "STRING"); put("nullable", true) })
+                            put("context", buildJsonObject { put("type", "STRING"); put("nullable", true) })
                             put("summary", buildJsonObject { put("type", "STRING"); put("nullable", true) })
                         })
                     })

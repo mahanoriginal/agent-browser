@@ -2,37 +2,53 @@ package com.mahanoriginal.agentbrowser.agent
 
 import com.mahanoriginal.agentbrowser.browser.WebViewController
 import com.mahanoriginal.agentbrowser.data.BrowserTab
+import com.mahanoriginal.agentbrowser.data.OracleRelayMode
 import com.mahanoriginal.agentbrowser.data.ScreenshotMode
 import com.mahanoriginal.agentbrowser.data.SettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.text.NumberFormat
+import java.util.Locale
 
 interface AgentTabNavigator {
     fun getTabs(): List<BrowserTab>
     fun getActiveTabIndex(): Int
     fun getActiveTabId(): String
+    fun getOracleTabId(): String?
+    fun getOracleTabIndex(): Int?
     fun navigateActiveTab(url: String)
     fun openNewTabAndSwitch(url: String): String
     fun switchToTab(index: Int): Boolean
+    fun switchToTabById(tabId: String): Boolean
     fun closeActiveTab(): Boolean
     fun onAgentTaskCompleted(task: String, summary: String)
 }
+
+data class OracleRelayOutcome(
+    val success: Boolean,
+    val answer: String = "",
+    val partial: Boolean = false,
+    val error: String = ""
+)
 
 class AgentEngine(
     private val scope: CoroutineScope,
@@ -47,6 +63,7 @@ class AgentEngine(
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     private var runJob: Job? = null
+    private var manualOracleJob: Job? = null
     private var timerJob: Job? = null
     private var userReplyDeferred: CompletableDeferred<String>? = null
     private var submitConfirmDeferred: CompletableDeferred<Boolean>? = null
@@ -101,7 +118,12 @@ class AgentEngine(
                         it.status == AgentRunStatus.WAITING_FOR_USER ||
                         it.status == AgentRunStatus.CONFIRMING_SUBMIT
                     ) {
-                        it.copy(status = AgentRunStatus.IDLE, currentActionLabel = "", streamingText = "")
+                        it.copy(
+                            status = AgentRunStatus.IDLE,
+                            currentActionLabel = "",
+                            streamingText = "",
+                            oracleRelayStatus = ""
+                        )
                     } else it
                 }
             } catch (e: Exception) {
@@ -110,6 +132,7 @@ class AgentEngine(
                     it.copy(
                         status = AgentRunStatus.ERROR,
                         currentActionLabel = "",
+                        oracleRelayStatus = "",
                         errorMessage = e.message ?: "Unexpected agent error."
                     )
                 }
@@ -119,28 +142,124 @@ class AgentEngine(
         }
     }
 
+    /**
+     * Manual "Ask Oracle" button in the Agent Panel: sends the user's typed text directly
+     * to the marked Oracle tab, waits for completion, returns to the original tab, and shows
+     * the extracted answer in the panel without starting a full agent run.
+     */
+    fun askOracleDirectly(question: String) {
+        val trimmed = question.trim()
+        if (trimmed.isBlank()) return
+        stop()
+
+        val oracleTabId = tabNavigator.getOracleTabId()
+        if (oracleTabId == null) {
+            _state.update {
+                it.copy(
+                    isManualOracleRunning = false,
+                    oracleError = "No Oracle tab is marked yet. Long-press your AI chat tab in the Tab Switcher or select one above."
+                )
+            }
+            return
+        }
+
+        _state.update {
+            it.copy(
+                isManualOracleRunning = true,
+                oracleRelayStatus = "Asking Oracle…",
+                lastOracleQuestion = trimmed,
+                lastOracleAnswer = "",
+                oracleAnswerPartial = false,
+                oracleError = null
+            )
+        }
+
+        manualOracleJob = scope.launch(Dispatchers.Default) {
+            try {
+                val outcome = executeOracleRelay(question = trimmed, context = null, returnToTarget = true)
+                if (outcome.success) {
+                    _state.update {
+                        it.copy(
+                            isManualOracleRunning = false,
+                            oracleRelayStatus = if (outcome.partial) {
+                                "Partial answer (${formatCount(outcome.answer.length)} chars — timeout reached)"
+                            } else {
+                                "Got Oracle answer (${formatCount(outcome.answer.length)} chars)"
+                            },
+                            lastOracleAnswer = outcome.answer,
+                            oracleAnswerPartial = outcome.partial,
+                            oracleError = null
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            isManualOracleRunning = false,
+                            oracleRelayStatus = "",
+                            oracleError = outcome.error
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
+                _state.update {
+                    it.copy(
+                        isManualOracleRunning = false,
+                        oracleRelayStatus = "",
+                        oracleError = null
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isManualOracleRunning = false,
+                        oracleRelayStatus = "",
+                        oracleError = e.message ?: "Oracle relay failed."
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearManualOracleResult() {
+        _state.update {
+            it.copy(
+                oracleRelayStatus = "",
+                lastOracleQuestion = "",
+                lastOracleAnswer = "",
+                oracleAnswerPartial = false,
+                oracleError = null
+            )
+        }
+    }
+
     fun stop() {
+        geminiClient.cancelInFlightCall()
         userReplyDeferred?.cancel()
         submitConfirmDeferred?.cancel()
         budgetContinueDeferred?.cancel()
         runJob?.cancel()
+        manualOracleJob?.cancel()
         timerJob?.cancel()
         val tabId = runCatching { tabNavigator.getActiveTabId() }.getOrNull()
         if (tabId != null) scope.launch { webViewController.clearHighlight(tabId) }
+        val oracleId = runCatching { tabNavigator.getOracleTabId() }.getOrNull()
+        if (oracleId != null && oracleId != tabId) scope.launch { webViewController.clearHighlight(oracleId) }
+
         _state.update {
-            if (it.status == AgentRunStatus.RUNNING ||
+            val resetStatus = if (it.status == AgentRunStatus.RUNNING ||
                 it.status == AgentRunStatus.WAITING_FOR_USER ||
                 it.status == AgentRunStatus.CONFIRMING_SUBMIT ||
                 it.status == AgentRunStatus.BUDGET_REACHED
-            ) {
-                it.copy(
-                    status = AgentRunStatus.IDLE,
-                    currentActionLabel = "",
-                    streamingText = "",
-                    pendingQuestion = null,
-                    pendingSubmitDescription = null
-                )
-            } else it
+            ) AgentRunStatus.IDLE else it.status
+            it.copy(
+                status = resetStatus,
+                isManualOracleRunning = false,
+                currentActionLabel = "",
+                streamingText = "",
+                oracleRelayStatus = "",
+                pendingQuestion = null,
+                pendingSubmitDescription = null
+            )
         }
     }
 
@@ -162,6 +281,192 @@ class AgentEngine(
         budgetContinueDeferred?.complete(extraSteps)
     }
 
+    private suspend fun executeOracleRelay(
+        question: String,
+        context: String?,
+        returnToTarget: Boolean
+    ): OracleRelayOutcome {
+        val oracleTabId = tabNavigator.getOracleTabId()
+            ?: return OracleRelayOutcome(
+                success = false,
+                error = "No Oracle tab is marked. Mark an AI chat tab (DeepSeek, ChatGPT, Gemini, Claude) as Oracle first."
+            )
+
+        val targetTabId = tabNavigator.getActiveTabId()
+        val targetTabIndex = tabNavigator.getActiveTabIndex()
+        val switchedAway = oracleTabId != targetTabId
+
+        val fullPrompt = if (!context.isNullOrBlank()) {
+            "Context:\n${context.trim()}\n\nQuestion:\n${question.trim()}"
+        } else {
+            question.trim()
+        }
+
+        try {
+            _state.update {
+                it.copy(
+                    currentActionLabel = "Asking Oracle…",
+                    oracleRelayStatus = "Asking Oracle…",
+                    lastOracleQuestion = question.trim(),
+                    oracleError = null
+                )
+            }
+
+            if (switchedAway) {
+                withContext(Dispatchers.Main) {
+                    tabNavigator.switchToTabById(oracleTabId)
+                }
+                // Give Compose AndroidView a brief moment to attach the Oracle WebView and ensure it's settled
+                delay(220L)
+                webViewController.waitForPageSettle(oracleTabId, maxWaitMs = 2500L)
+            }
+
+            // Ensure Oracle WebView exists even if tab was never opened since restart
+            val oracleTabObj = tabNavigator.getTabs().firstOrNull { it.id == oracleTabId }
+            if (oracleTabObj != null) {
+                withContext(Dispatchers.Main) {
+                    webViewController.getOrCreateWebView(oracleTabObj)
+                }
+            }
+            webViewController.ensureRuntimeInjected(oracleTabId)
+
+            val baseline = webViewController.oracleSnapshot(oracleTabId)
+
+            // Submit question (preferred method: auto = enabled send button, else Enter)
+            val firstSubmit = webViewController.oracleSubmit(oracleTabId, fullPrompt, "auto")
+            if (!firstSubmit.ok) {
+                return OracleRelayOutcome(success = false, error = firstSubmit.message)
+            }
+
+            delay(480L)
+            var verified = webViewController.oracleVerifySubmitted(oracleTabId, baseline)
+            if (!verified.submitted) {
+                val altMethod = if (firstSubmit.methodUsed == "button") "enter" else "button"
+                _state.update {
+                    it.copy(
+                        currentActionLabel = "Retrying Oracle submit ($altMethod)…",
+                        oracleRelayStatus = "Retrying Oracle submit…"
+                    )
+                }
+                val retrySubmit = webViewController.oracleSubmit(oracleTabId, fullPrompt, altMethod)
+                delay(550L)
+                verified = webViewController.oracleVerifySubmitted(oracleTabId, baseline)
+                if (!retrySubmit.ok && !verified.submitted) {
+                    return OracleRelayOutcome(
+                        success = false,
+                        error = "Typed question into Oracle tab, but could not verify submission (${retrySubmit.message})."
+                    )
+                }
+            }
+
+            webViewController.clearHighlight(oracleTabId)
+
+            // Poll until completion: unchanged text >= 2.5s AND no generating indicator AND elapsed >= 3s
+            val timeoutSec = settingsRepository.settings.value.oracleTimeoutSec.coerceIn(30, 300)
+            val timeoutMs = timeoutSec * 1000L
+            val pollStartMs = System.currentTimeMillis()
+
+            var lastSeenText = ""
+            var lastChangeMs = pollStartMs
+            var sawNewResponse = false
+            var everPartial = false
+
+            while (true) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val now = System.currentTimeMillis()
+                val elapsedMs = now - pollStartMs
+                val elapsedSec = (elapsedMs / 1000L).toInt()
+
+                _state.update {
+                    val statusMsg = "Waiting for Oracle answer… ${elapsedSec}s"
+                    it.copy(
+                        currentActionLabel = statusMsg,
+                        oracleRelayStatus = statusMsg
+                    )
+                }
+
+                val poll = webViewController.oraclePollState(oracleTabId, baseline)
+
+                if (poll.clickedContinue) {
+                    lastChangeMs = System.currentTimeMillis()
+                    _state.update {
+                        it.copy(
+                            currentActionLabel = "Clicked Continue generating… ${elapsedSec}s",
+                            oracleRelayStatus = "Clicked Continue generating… ${elapsedSec}s"
+                        )
+                    }
+                }
+
+                if (poll.isNewResponse && poll.lastAssistantText.isNotBlank()) {
+                    sawNewResponse = true
+                    if (poll.lastAssistantText != lastSeenText) {
+                        lastSeenText = poll.lastAssistantText
+                        lastChangeMs = System.currentTimeMillis()
+                    }
+                }
+
+                if (poll.isGenerating) {
+                    lastChangeMs = System.currentTimeMillis()
+                }
+
+                val stableForMs = System.currentTimeMillis() - lastChangeMs
+                if (elapsedMs >= 3000L && sawNewResponse && lastSeenText.isNotBlank() && !poll.isGenerating && stableForMs >= 2500L) {
+                    break
+                }
+
+                if (elapsedMs >= timeoutMs) {
+                    everPartial = true
+                    break
+                }
+
+                delay(650L)
+            }
+
+            if (lastSeenText.isBlank()) {
+                return OracleRelayOutcome(
+                    success = false,
+                    error = if (everPartial) {
+                        "Oracle timed out after ${timeoutSec}s with no detectable response."
+                    } else {
+                        "Oracle returned an empty answer. Make sure you are logged in and the chat is ready."
+                    }
+                )
+            }
+
+            val finalText = if (everPartial) {
+                "$lastSeenText\n\n[Partial response — Oracle timeout (${timeoutSec}s) reached]"
+            } else {
+                lastSeenText
+            }
+
+            _state.update {
+                val returnLabel = if (switchedAway && returnToTarget) {
+                    "Got answer (${formatCount(finalText.length)} chars), returning to tab #${targetTabIndex + 1}"
+                } else {
+                    "Got Oracle answer (${formatCount(finalText.length)} chars)"
+                }
+                it.copy(
+                    currentActionLabel = returnLabel,
+                    oracleRelayStatus = returnLabel,
+                    lastOracleAnswer = finalText,
+                    oracleAnswerPartial = everPartial
+                )
+            }
+
+            return OracleRelayOutcome(success = true, answer = finalText, partial = everPartial)
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { webViewController.clearHighlight(oracleTabId) }
+                if (switchedAway && returnToTarget) {
+                    withContext(Dispatchers.Main) {
+                        tabNavigator.switchToTabById(targetTabId)
+                    }
+                    delay(180L)
+                }
+            }
+        }
+    }
+
     private suspend fun runLoop(task: String, startTimeMs: Long) {
         val memoryNotes = mutableListOf<String>()
         val steps = mutableListOf<AgentStepRecord>()
@@ -175,6 +480,7 @@ class AgentEngine(
         var consecutiveStepFailures = 0
         var loopWarning: String? = null
         var lastUserReply: String? = null
+        var lastOracleObservation: String? = null
         var fastModelExhausted = false
         var smartModelExhausted = false
 
@@ -198,13 +504,14 @@ class AgentEngine(
             val settings = settingsRepository.settings.value
             val apiKey = settingsRepository.getApiKey()
             val activeTabId = tabNavigator.getActiveTabId()
+            val hasOracleTab = tabNavigator.getOracleTabId() != null
 
             _state.update { it.copy(stepCount = stepNumber, stepBudget = stepBudget, currentActionLabel = "Observing page…") }
             val snapshot = webViewController.observePage(activeTabId)
 
             val shouldAttachScreenshot = when (settings.screenshotMode) {
                 ScreenshotMode.ALWAYS -> true
-                ScreenshotMode.NEVER -> forceScreenshotNext
+                ScreenshotMode.NEVER -> false
                 ScreenshotMode.AUTO -> forceScreenshotNext ||
                     snapshot.isCanvasHeavy ||
                     snapshot.isSparseDom ||
@@ -224,6 +531,11 @@ class AgentEngine(
                 }.take(650)
             }
 
+            val systemPrompt = AgentPromptBuilder.buildSystemPrompt(
+                oracleRelayMode = settings.oracleRelayMode,
+                hasOracleTab = hasOracleTab
+            )
+
             val userPrompt = AgentPromptBuilder.buildStepPrompt(
                 task = task,
                 stepNumber = stepNumber,
@@ -235,10 +547,12 @@ class AgentEngine(
                 olderStepsSummary = olderStepsSummary,
                 memoryNotes = memoryNotes,
                 loopWarning = loopWarning,
-                lastUserReply = lastUserReply
+                lastUserReply = lastUserReply,
+                lastOracleObservation = lastOracleObservation
             )
             loopWarning = null
             lastUserReply = null
+            lastOracleObservation = null
 
             val wantEscalation = forceEscalateNext ||
                 consecutiveStepFailures >= 2 ||
@@ -268,7 +582,7 @@ class AgentEngine(
                 geminiClient.decideNextStep(
                     apiKey = apiKey,
                     model = primaryModel,
-                    systemPrompt = AgentPromptBuilder.SYSTEM_PROMPT,
+                    systemPrompt = systemPrompt,
                     userPrompt = userPrompt,
                     screenshotBase64 = screenshotB64,
                     onStreamingStatus = { live -> _state.update { it.copy(streamingText = live) } }
@@ -296,7 +610,7 @@ class AgentEngine(
                         geminiClient.decideNextStep(
                             apiKey = apiKey,
                             model = fallbackModel,
-                            systemPrompt = AgentPromptBuilder.SYSTEM_PROMPT,
+                            systemPrompt = systemPrompt,
                             userPrompt = userPrompt,
                             screenshotBase64 = screenshotB64,
                             onStreamingStatus = { live -> _state.update { it.copy(streamingText = live) } }
@@ -348,8 +662,6 @@ class AgentEngine(
                     )
                 )
                 _state.update { it.copy(steps = steps.toList()) }
-                forceEscalateNext = true
-                delay(600)
                 continue
             }
 
@@ -393,11 +705,48 @@ class AgentEngine(
                                 steps = steps.toList(),
                                 summary = finalSummary,
                                 currentActionLabel = "",
+                                oracleRelayStatus = "",
                                 elapsedMs = System.currentTimeMillis() - startTimeMs
                             )
                         }
                         tabNavigator.onAgentTaskCompleted(task, finalSummary)
                         return
+                    }
+
+                    "ask_oracle" -> {
+                        val relayMode = settingsRepository.settings.value.oracleRelayMode
+                        val questionText = action.question?.trim().orEmpty()
+                        if (relayMode == OracleRelayMode.NEVER) {
+                            batchAllSucceeded = false
+                            val msg = "ORACLE ERROR: Oracle relay is disabled in Settings. Answer the question directly yourself."
+                            lastOracleObservation = msg
+                            outcomeParts.add("Oracle disabled in Settings")
+                            break
+                        }
+                        if (questionText.isBlank()) {
+                            batchAllSucceeded = false
+                            lastOracleObservation = "ORACLE ERROR: Empty question passed to ask_oracle."
+                            outcomeParts.add("Empty Oracle question")
+                            break
+                        }
+
+                        val outcome = executeOracleRelay(
+                            question = questionText,
+                            context = action.context,
+                            returnToTarget = true
+                        )
+                        if (outcome.success) {
+                            val header = if (outcome.partial) "ORACLE ANSWER (PARTIAL - TIMEOUT):" else "ORACLE ANSWER:"
+                            lastOracleObservation = "$header\n${outcome.answer}"
+                            memoryNotes.add("Oracle Q(${questionText.take(60)}): ${outcome.answer.take(900)}")
+                            outcomeParts.add("Got Oracle answer (${formatCount(outcome.answer.length)} chars)")
+                        } else {
+                            batchAllSucceeded = false
+                            lastOracleObservation = "ORACLE ERROR: ${outcome.error}\nYou may retry ask_oracle once or fall back to solving it directly yourself."
+                            _state.update { it.copy(oracleError = outcome.error) }
+                            outcomeParts.add("Oracle failed: ${outcome.error.take(90)}")
+                        }
+                        break
                     }
 
                     "ask_user" -> {
@@ -541,7 +890,6 @@ class AgentEngine(
                             break
                         }
                         shouldWaitSettle = true
-                        break
                     }
 
                     "type" -> {
@@ -588,7 +936,6 @@ class AgentEngine(
                             break
                         }
                         shouldWaitSettle = true
-                        break
                     }
 
                     "check" -> {
@@ -654,7 +1001,7 @@ class AgentEngine(
                         outcomeParts.add(res.message)
                     }
 
-                    else -> { batchAllSucceeded = false; outcomeParts.add("Skipped unknown action: $type") }
+                    else -> outcomeParts.add("Skipped unknown action: $type")
                 }
             }
 
@@ -708,4 +1055,6 @@ class AgentEngine(
         }
         return sb.toString().trim()
     }
+
+    private fun formatCount(n: Int): String = NumberFormat.getIntegerInstance(Locale.US).format(n)
 }

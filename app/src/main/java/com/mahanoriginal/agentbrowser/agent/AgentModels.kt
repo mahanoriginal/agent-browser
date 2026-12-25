@@ -49,6 +49,40 @@ data class JsActionResult(
 )
 
 @Serializable
+data class OracleBaseline(
+    val assistantCount: Int = 0,
+    val lastAssistantText: String = "",
+    val lastAssistantLen: Int = 0,
+    val mainTextLen: Int = 0,
+    val mainTextTail: String = ""
+)
+
+@Serializable
+data class OracleSubmitResult(
+    val ok: Boolean = false,
+    val methodUsed: String = "none",
+    val message: String = ""
+)
+
+@Serializable
+data class OracleVerifyResult(
+    val submitted: Boolean = false,
+    val composerCleared: Boolean = false,
+    val isGenerating: Boolean = false,
+    val assistantCount: Int = 0
+)
+
+@Serializable
+data class OraclePollResult(
+    val isGenerating: Boolean = false,
+    val assistantCount: Int = 0,
+    val lastAssistantText: String = "",
+    val isNewResponse: Boolean = false,
+    val clickedContinue: Boolean = false,
+    val truncated: Boolean = false
+)
+
+@Serializable
 data class AgentAction(
     val type: String,
     @SerialName("element_id") val elementId: Int? = null,
@@ -64,6 +98,7 @@ data class AgentAction(
     @SerialName("timeout_ms") val timeoutMs: Int? = null,
     val what: String? = null,
     val question: String? = null,
+    val context: String? = null,
     val summary: String? = null,
     val description: String? = null
 ) {
@@ -86,13 +121,15 @@ data class AgentAction(
             "wait_for" -> "Waiting for \"${selectorOrText.orEmpty().take(26)}\""
             "extract" -> "Extracting ${what.orEmpty().take(28)}"
             "screenshot" -> "Capturing screenshot"
+            "ask_oracle" -> "Asking Oracle: ${question.orEmpty().take(30)}"
             "ask_user" -> "Asking user"
             "done" -> "Task completed"
             else -> type
         }
     }
 
-    fun signature(): String = "$type:${elementId ?: ""}:${text.orEmpty().take(24)}:${value.orEmpty()}:${url.orEmpty()}:${direction.orEmpty()}"
+    fun signature(): String =
+        "$type:${elementId ?: ""}:${text.orEmpty().take(24)}:${value.orEmpty()}:${url.orEmpty()}:${direction.orEmpty()}:${question.orEmpty().take(24)}"
 }
 
 @Serializable
@@ -117,7 +154,13 @@ data class AgentStepRecord(
 )
 
 enum class AgentRunStatus {
-    IDLE, RUNNING, WAITING_FOR_USER, CONFIRMING_SUBMIT, BUDGET_REACHED, COMPLETED, ERROR
+    IDLE,
+    RUNNING,
+    WAITING_FOR_USER,
+    CONFIRMING_SUBMIT,
+    BUDGET_REACHED,
+    COMPLETED,
+    ERROR
 }
 
 data class AgentUiState(
@@ -137,5 +180,12 @@ data class AgentUiState(
     val pendingQuestion: String? = null,
     val pendingSubmitDescription: String? = null,
     val errorMessage: String? = null,
-    val quotaNotice: String? = null
+    val quotaNotice: String? = null,
+    // Oracle Tab Relay live state
+    val isManualOracleRunning: Boolean = false,
+    val oracleRelayStatus: String = "",
+    val lastOracleQuestion: String = "",
+    val lastOracleAnswer: String = "",
+    val oracleAnswerPartial: Boolean = false,
+    val oracleError: String? = null
 )

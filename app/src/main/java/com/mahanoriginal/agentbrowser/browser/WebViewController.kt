@@ -29,6 +29,12 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.mahanoriginal.agentbrowser.agent.DomSnapshot
 import com.mahanoriginal.agentbrowser.agent.JsActionResult
+import com.mahanoriginal.agentbrowser.agent.OracleBaseline
+import com.mahanoriginal.agentbrowser.agent.OraclePollResult
+import com.mahanoriginal.agentbrowser.agent.OracleSubmitResult
+import com.mahanoriginal.agentbrowser.agent.OracleVerifyResult
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import com.mahanoriginal.agentbrowser.data.BrowserTab
 import com.mahanoriginal.agentbrowser.data.PageHints
 import com.mahanoriginal.agentbrowser.data.SettingsRepository
@@ -432,6 +438,8 @@ class WebViewController(
         wv.stopLoading()
         wv.clearHistory()
         wv.destroy()
+        if (wasLastIncognito) {
+        }
     }
 
     fun flushCookies() {
@@ -445,11 +453,11 @@ class WebViewController(
         mimeType: String
     ): Triple<Long, String, String>? {
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
-        if (uri.scheme != "http" && uri.scheme != "https") return null
         val guessedName = URLUtil.guessFileName(url, contentDisposition, mimeType)
             .ifBlank { "download_${System.currentTimeMillis()}" }
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return null
 
+        if (uri.scheme != "http" && uri.scheme != "https") return null
         val req = DownloadManager.Request(uri).apply {
             setTitle(guessedName)
             setDescription("Agent Browser Download")
@@ -612,6 +620,63 @@ class WebViewController(
             wv.draw(canvas)
             callbacks?.onThumbnailCaptured?.invoke(tabId, bmp)
         }
+    }
+
+
+    // ---- Oracle Tab Relay JS Bridge ----
+
+    suspend fun oracleSnapshot(tabId: String): OracleBaseline {
+        ensureRuntimeInjected(tabId)
+        val raw = evaluateJs(tabId, "window.__agentOracleSnapshot ? window.__agentOracleSnapshot() : ''", 4000L)
+        if (!raw.isNullOrBlank() && raw.startsWith("{")) {
+            runCatching { return json.decodeFromString(OracleBaseline.serializer(), raw) }
+        }
+        return OracleBaseline()
+    }
+
+    suspend fun oracleSubmit(tabId: String, text: String, method: String = "auto"): OracleSubmitResult {
+        ensureRuntimeInjected(tabId)
+        val payload = buildJsonObject {
+            put("text", text)
+            put("method", method)
+        }.toString()
+        val raw = evaluateJs(
+            tabId,
+            "window.__agentOracleSubmit ? window.__agentOracleSubmit($payload) : JSON.stringify({ok:false,message:'Oracle runtime missing'})",
+            5000L
+        )
+        if (!raw.isNullOrBlank() && raw.startsWith("{")) {
+            runCatching { return json.decodeFromString(OracleSubmitResult.serializer(), raw) }
+        }
+        return OracleSubmitResult(ok = false, message = "No response from Oracle tab script.")
+    }
+
+    suspend fun oracleVerifySubmitted(tabId: String, baseline: OracleBaseline): OracleVerifyResult {
+        ensureRuntimeInjected(tabId)
+        val baseJson = json.encodeToString(OracleBaseline.serializer(), baseline)
+        val raw = evaluateJs(
+            tabId,
+            "window.__agentOracleVerifySubmitted ? window.__agentOracleVerifySubmitted($baseJson) : ''",
+            3500L
+        )
+        if (!raw.isNullOrBlank() && raw.startsWith("{")) {
+            runCatching { return json.decodeFromString(OracleVerifyResult.serializer(), raw) }
+        }
+        return OracleVerifyResult(submitted = false)
+    }
+
+    suspend fun oraclePollState(tabId: String, baseline: OracleBaseline): OraclePollResult {
+        ensureRuntimeInjected(tabId)
+        val baseJson = json.encodeToString(OracleBaseline.serializer(), baseline)
+        val raw = evaluateJs(
+            tabId,
+            "window.__agentOraclePollState ? window.__agentOraclePollState($baseJson) : ''",
+            4000L
+        )
+        if (!raw.isNullOrBlank() && raw.startsWith("{")) {
+            runCatching { return json.decodeFromString(OraclePollResult.serializer(), raw) }
+        }
+        return OraclePollResult()
     }
 
     suspend fun prefetchTopLinks(tabId: String) {

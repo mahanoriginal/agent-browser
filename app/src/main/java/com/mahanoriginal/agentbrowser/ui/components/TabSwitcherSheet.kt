@@ -3,32 +3,38 @@ package com.mahanoriginal.agentbrowser.ui.components
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -48,12 +54,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mahanoriginal.agentbrowser.data.BrowserTab
 import com.mahanoriginal.agentbrowser.ui.theme.CometCyan
+import com.mahanoriginal.agentbrowser.ui.theme.CometIndigo
 import com.mahanoriginal.agentbrowser.ui.theme.IncognitoPurple
 
 @Composable
@@ -64,6 +73,7 @@ fun TabSwitcherScreen(
     canRestoreClosed: Boolean,
     isPersianUi: Boolean,
     onSelectTab: (String) -> Unit,
+    onToggleOracleTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onDuplicateTab: (String) -> Unit,
     onNewTab: () -> Unit,
@@ -72,13 +82,26 @@ fun TabSwitcherScreen(
     onCloseSwitcher: () -> Unit
 ) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .navigationBarsPadding()
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(if (isPersianUi) "تب‌ها (${tabs.size})" else "Tabs (${tabs.size})", style = MaterialTheme.typography.titleLarge)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(if (isPersianUi) "تب‌ها (${tabs.size})" else "Tabs (${tabs.size})", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        text = if (isPersianUi) "نگه داشتن طولانی روی هر تب ← انتخاب به عنوان تب اوراکل (مغز)"
+                        else "Long-press any tab to mark it as your Oracle (Brain Tab)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (canRestoreClosed) {
                         IconButton(onClick = onRestoreClosed) { Icon(Icons.Rounded.Restore, contentDescription = "Restore closed tab", tint = CometCyan) }
@@ -95,12 +118,15 @@ fun TabSwitcherScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(tabs, key = { it.id }) { tab ->
+                itemsIndexed(tabs, key = { _, tab -> tab.id }) { index, tab ->
                     TabThumbnailCard(
+                        tabNumber = index + 1,
                         tab = tab,
                         isActive = tab.id == activeTabId,
                         thumbnail = thumbnails[tab.id],
+                        isPersianUi = isPersianUi,
                         onClick = { onSelectTab(tab.id) },
+                        onToggleOracle = { onToggleOracleTab(tab.id) },
                         onDuplicate = { onDuplicateTab(tab.id) },
                         onClose = { onCloseTab(tab.id) }
                     )
@@ -135,17 +161,23 @@ fun TabSwitcherScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TabThumbnailCard(
+    tabNumber: Int,
     tab: BrowserTab,
     isActive: Boolean,
     thumbnail: Bitmap?,
+    isPersianUi: Boolean,
     onClick: () -> Unit,
+    onToggleOracle: () -> Unit,
     onDuplicate: () -> Unit,
     onClose: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     val host = remember(tab.url) { runCatching { Uri.parse(tab.url).host?.removePrefix("www.") }.getOrNull().orEmpty() }
     val borderColor = when {
+        tab.isOracle -> CometIndigo
         isActive && tab.isIncognito -> IncognitoPurple
         isActive -> CometCyan
         tab.isIncognito -> IncognitoPurple.copy(alpha = 0.45f)
@@ -153,31 +185,69 @@ private fun TabThumbnailCard(
     }
 
     Surface(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToggleOracle()
+                }
+            ),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(if (isActive) 2.dp else 1.dp, borderColor)
+        border = BorderStroke(if (isActive || tab.isOracle) 2.dp else 1.dp, borderColor)
     ) {
         Column {
             Row(
-                modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(start = 8.dp, end = 2.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    if (tab.isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Public,
+                    imageVector = when {
+                        tab.isOracle -> Icons.Rounded.Psychology
+                        tab.isIncognito -> Icons.Rounded.VisibilityOff
+                        else -> Icons.Rounded.Public
+                    },
                     contentDescription = null,
-                    tint = if (tab.isIncognito) IncognitoPurple else CometCyan,
+                    tint = when {
+                        tab.isOracle -> CometIndigo
+                        tab.isIncognito -> IncognitoPurple
+                        else -> CometCyan
+                    },
                     modifier = Modifier.size(15.dp)
                 )
-                Spacer(Modifier.width(6.dp))
-                Text(tab.title.ifBlank { host.ifBlank { "Tab" } }, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                IconButton(onClick = onDuplicate, modifier = Modifier.size(26.dp)) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "#$tabNumber ${tab.title.ifBlank { host.ifBlank { "Tab" } }}",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggleOracle()
+                    },
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Psychology,
+                        contentDescription = "Toggle Oracle Tab",
+                        tint = if (tab.isOracle) CometIndigo else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.size(15.dp)
+                    )
                 }
-                IconButton(onClick = onClose, modifier = Modifier.size(26.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close tab", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                IconButton(onClick = onDuplicate, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close tab", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
                 }
             }
+
             Box(
                 modifier = Modifier.fillMaxWidth().aspectRatio(0.95f).background(MaterialTheme.colorScheme.background),
                 contentAlignment = Alignment.Center
@@ -189,6 +259,30 @@ private fun TabThumbnailCard(
                         Icon(if (tab.isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Public, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f), modifier = Modifier.size(30.dp))
                         Spacer(Modifier.height(6.dp))
                         Text(host.ifBlank { "New Tab" }, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
+                if (tab.isOracle) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xE6151932),
+                        border = BorderStroke(1.dp, CometIndigo)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Psychology, contentDescription = null, tint = CometIndigo, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = if (isPersianUi) "اوراکل" else "ORACLE",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = CometIndigo
+                            )
+                        }
                     }
                 }
             }

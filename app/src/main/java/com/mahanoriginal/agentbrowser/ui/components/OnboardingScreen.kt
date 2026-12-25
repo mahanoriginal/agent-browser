@@ -7,15 +7,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +31,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,110 +81,137 @@ fun OnboardingScreen(
     var testResult by remember { mutableStateOf<ConnectionTestResult?>(null) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        // Outer non-scrolling container enforces safeDrawing top/cutout + bottom/IME insets so title is NEVER clipped
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Spacer(Modifier.height(8.dp))
-
-            Box(
-                modifier = Modifier.size(64.dp).clip(CircleShape).background(Brush.linearGradient(listOf(CometCyan, CometIndigo))),
-                contentAlignment = Alignment.Center
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color(0xFF04111E), modifier = Modifier.size(34.dp))
-            }
+                Box(
+                    modifier = Modifier
+                        .size(62.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(listOf(CometCyan, CometIndigo))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color(0xFF04111E), modifier = Modifier.size(32.dp))
+                }
 
-            Text("Agent Browser", style = MaterialTheme.typography.headlineMedium)
-            Text(
-                if (isPersianUi) "مرورگر سریع با دستیار هوشمند داخلی که صفحه را می‌بیند، کلیک می‌کند، فرم‌ها را پر می‌کند و کارهای چندمرحله‌ای را به‌صورت خودکار انجام می‌دهد."
-                else "A fast mobile browser with a built-in AI agent that sees live pages, clicks, types, navigates, and completes multi-step tasks autonomously.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+                Text(
+                    text = "Agent Browser",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = if (isPersianUi) "مرورگر سریع با دستیار هوشمند داخلی که صفحه را می‌بیند، کلیک می‌کند، فرم‌ها را پر می‌کند و کارهای چندمرحله‌ای را به‌صورت خودکار انجام می‌دهد."
+                    else "A fast mobile browser with a built-in AI agent that sees live pages, clicks, types, navigates, and completes multi-step tasks autonomously.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
-            OnboardingFeatureRow(
-                Icons.Rounded.Bolt,
-                if (isPersianUi) "سریع و هوشمند" else "Engineered for speed",
-                if (isPersianUi) "نقشه سبک DOM، اجرای دسته‌ای اکشن‌ها و مسیریابی خودکار مدل"
-                else "DOM-first observation, batched actions, and automatic Flash-Lite → Flash escalation."
-            )
-            OnboardingFeatureRow(
-                Icons.Rounded.Shield,
-                if (isPersianUi) "خصوصی و تحت کنترل شما" else "Private & under your control",
-                if (isPersianUi) "بدون ردیاب و تبلیغات؛ کلید API رمزنگاری‌شده در Android Keystore"
-                else "No analytics or trackers. Your API key stays encrypted in Android Keystore."
-            )
+                OnboardingFeatureRow(
+                    Icons.Rounded.Bolt,
+                    if (isPersianUi) "سریع و هوشمند" else "Engineered for speed",
+                    if (isPersianUi) "نقشه سبک DOM، اجرای دسته‌ای اکشن‌ها و مسیریابی خودکار مدل"
+                    else "DOM-first observation, batched actions, and automatic Fast → Smart escalation."
+                )
+                OnboardingFeatureRow(
+                    Icons.Rounded.Psychology,
+                    if (isPersianUi) "رله تب اوراکل (Brain Tab)" else "Oracle Tab Relay",
+                    if (isPersianUi) "هر تب چت هوش مصنوعی (DeepSeek، ChatGPT و...) را به عنوان مغز دستیار انتخاب کنید"
+                    else "Mark any logged-in AI chat tab (DeepSeek, ChatGPT, Claude, Gemini) as the agent's brain."
+                )
+                OnboardingFeatureRow(
+                    Icons.Rounded.Shield,
+                    if (isPersianUi) "خصوصی و تحت کنترل شما" else "Private & under your control",
+                    if (isPersianUi) "بدون ردیاب و تبلیغات؛ کلید API رمزنگاری‌شده در Android Keystore"
+                    else "No analytics or trackers. Your API key stays encrypted in Android Keystore."
+                )
 
-            Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(if (isPersianUi) "تنظیم کلید Gemini API" else "Connect Gemini API", style = MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(
-                        value = apiKey,
-                        onValueChange = { apiKey = it; onSaveApiKey(it) },
-                        label = { Text("Gemini API Key") },
-                        leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onOpenAiStudio, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text(if (isPersianUi) "Google AI Studio" else "Get Free Key")
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(if (isPersianUi) "تنظیم کلید Gemini API" else "Connect Gemini API", style = MaterialTheme.typography.titleMedium)
+                        OutlinedTextField(
+                            value = apiKey,
+                            onValueChange = { apiKey = it; onSaveApiKey(it) },
+                            label = { Text("Gemini API Key") },
+                            leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onOpenAiStudio, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (isPersianUi) "Google AI Studio" else "Get Free Key")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onSaveApiKey(apiKey)
+                                    scope.launch {
+                                        testing = true
+                                        testResult = onTestConnection(apiKey, defaultModel)
+                                        testing = false
+                                    }
+                                },
+                                enabled = apiKey.isNotBlank() && !testing,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                if (testing) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                else Text(if (isPersianUi) "تست اتصال" else "Test Key")
+                            }
                         }
-                        OutlinedButton(
-                            onClick = {
-                                onSaveApiKey(apiKey)
-                                scope.launch {
-                                    testing = true
-                                    testResult = onTestConnection(apiKey, defaultModel)
-                                    testing = false
-                                }
-                            },
-                            enabled = apiKey.isNotBlank() && !testing,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            if (testing) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            else Text(if (isPersianUi) "تست اتصال" else "Test Key")
-                        }
-                    }
-                    testResult?.let { res ->
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (res.success) Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = CometMint, modifier = Modifier.size(16.dp))
-                            Text(res.message, style = MaterialTheme.typography.labelMedium, color = if (res.success) CometMint else CometRose)
+                        testResult?.let { res ->
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (res.success) Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = CometMint, modifier = Modifier.size(16.dp))
+                                Text(res.message, style = MaterialTheme.typography.labelMedium, color = if (res.success) CometMint else CometRose)
+                            }
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-
-            Button(
-                onClick = { onSaveApiKey(apiKey); onRunTestTask() },
-                enabled = apiKey.isNotBlank(),
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = CometCyan, contentColor = Color(0xFF04111E))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text(if (isPersianUi) "اجرای وظیفه آزمایشی یک‌کلیکی" else "Try a One-Tap Live Test Task", style = MaterialTheme.typography.titleMedium)
-            }
+                Button(
+                    onClick = { onSaveApiKey(apiKey); onRunTestTask() },
+                    enabled = apiKey.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = CometCyan, contentColor = Color(0xFF04111E))
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isPersianUi) "اجرای وظیفه آزمایشی یک‌کلیکی" else "Try a One-Tap Live Test Task", style = MaterialTheme.typography.titleMedium)
+                }
 
-            TextButton(
-                onClick = { if (apiKey.isNotBlank()) onSaveApiKey(apiKey); onContinueToBrowser() },
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            ) {
-                Text(if (isPersianUi) "ورود مستقیم به مرورگر" else "Continue to Browser", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(
+                    onClick = { if (apiKey.isNotBlank()) onSaveApiKey(apiKey); onContinueToBrowser() },
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text(if (isPersianUi) "ورود مستقیم به مرورگر" else "Continue to Browser", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
@@ -192,7 +224,7 @@ private fun OnboardingFeatureRow(icon: ImageVector, title: String, subtitle: Str
             Icon(icon, contentDescription = null, tint = CometCyan, modifier = Modifier.padding(9.dp).size(20.dp))
         }
         Column {
-            Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+            Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onBackground)
             Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

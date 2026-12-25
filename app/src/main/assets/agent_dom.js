@@ -8,7 +8,8 @@
 
     function isElementVisible(el) {
         if (!el || el.nodeType !== 1) return false;
-        const style = window.getComputedStyle(el);
+        const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+        const style = win.getComputedStyle(el);
         if (!style) return false;
         if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
             return false;
@@ -19,13 +20,14 @@
     }
 
     function getAccessibleLabel(el) {
+        const doc = el.ownerDocument || document;
         const ariaLabel = el.getAttribute('aria-label');
         if (ariaLabel && ariaLabel.trim()) return ariaLabel.trim();
 
         const labelledBy = el.getAttribute('aria-labelledby');
         if (labelledBy) {
             const parts = labelledBy.split(/\s+/).map(id => {
-                const ref = document.getElementById(id);
+                const ref = doc.getElementById(id);
                 return ref ? (ref.innerText || ref.textContent || '').trim() : '';
             }).filter(Boolean);
             if (parts.length) return parts.join(' ');
@@ -33,14 +35,14 @@
 
         if (el.id) {
             try {
-                const assoc = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+                const assoc = doc.querySelector('label[for="' + CSS.escape(el.id) + '"]');
                 if (assoc && assoc.innerText && assoc.innerText.trim()) {
                     return assoc.innerText.trim();
                 }
             } catch (e) {}
         }
 
-        const parentLabel = el.closest('label');
+        const parentLabel = el.closest && el.closest('label');
         if (parentLabel) {
             const clone = parentLabel.cloneNode(true);
             clone.querySelectorAll('input,select,textarea,button').forEach(n => n.remove());
@@ -48,7 +50,7 @@
             if (txt) return txt;
         }
 
-        const placeholder = el.getAttribute('placeholder');
+        const placeholder = el.getAttribute('placeholder') || el.getAttribute('data-placeholder');
         if (placeholder && placeholder.trim()) return placeholder.trim();
 
         const title = el.getAttribute('title');
@@ -82,7 +84,8 @@
             return true;
         }
         try {
-            const style = window.getComputedStyle(el);
+            const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+            const style = win.getComputedStyle(el);
             if (style.cursor === 'pointer' && el.children.length <= 3) {
                 const text = (el.innerText || '').trim();
                 if (text.length > 0 && text.length <= 120) return true;
@@ -91,18 +94,40 @@
         return false;
     }
 
-    function collectElements(root, out) {
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, null);
+    function collectElements(root, out, offsetX, offsetY) {
+        const doc = root.ownerDocument || (root.nodeType === 9 ? root : document);
+        const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, null);
         let node = walker.currentNode;
         while (node) {
             if (node.nodeType === 1) {
                 const tag = node.tagName.toLowerCase();
                 if (tag !== 'script' && tag !== 'style' && tag !== 'noscript' && tag !== 'svg') {
                     if (isInteractive(node) && isElementVisible(node)) {
-                        out.push(node);
+                        const r = node.getBoundingClientRect();
+                        out.push({
+                            el: node,
+                            rect: {
+                                left: r.left + offsetX,
+                                top: r.top + offsetY,
+                                right: r.right + offsetX,
+                                bottom: r.bottom + offsetY,
+                                width: r.width,
+                                height: r.height
+                            }
+                        });
                     }
                     if (node.shadowRoot) {
-                        collectElements(node.shadowRoot, out);
+                        collectElements(node.shadowRoot, out, offsetX, offsetY);
+                    }
+                    // Safely traverse same-origin iframes (cross-origin throws SecurityError and is skipped)
+                    if (tag === 'iframe' && isElementVisible(node)) {
+                        try {
+                            const frameDoc = node.contentDocument;
+                            if (frameDoc && frameDoc.body) {
+                                const fr = node.getBoundingClientRect();
+                                collectElements(frameDoc.body, out, offsetX + fr.left, offsetY + fr.top);
+                            }
+                        } catch (e) {}
                     }
                 }
             }
@@ -130,8 +155,18 @@
             if (skipTags.has(node.tagName)) return;
             if (node.id === '__agent_highlight_ring' || node.id === '__agent_highlight_pill') return;
 
-            const style = window.getComputedStyle(node);
+            const win = (node.ownerDocument && node.ownerDocument.defaultView) || window;
+            const style = win.getComputedStyle(node);
             if (style && (style.display === 'none' || style.visibility === 'hidden')) return;
+
+            if (node.tagName === 'IFRAME') {
+                try {
+                    if (node.contentDocument && node.contentDocument.body) {
+                        walk(node.contentDocument.body);
+                    }
+                } catch (e) {}
+                return;
+            }
 
             const isBlock = /^(H[1-6]|P|DIV|LI|TR|SECTION|ARTICLE|HEADER|FOOTER|MAIN|NAV|BLOCKQUOTE|DT|DD)$/.test(node.tagName);
             if (isBlock && chunks.length > 0 && chunks[chunks.length - 1] !== '\n') {
@@ -159,9 +194,10 @@
             .slice(0, maxChars);
     }
 
-    function showHighlight(el, labelText) {
+    function showHighlight(el, labelText, accentColor) {
         window.__agentClearHighlight();
         if (!el) return;
+        const color = accentColor || '#38BDF8';
         const rect = el.getBoundingClientRect();
         const ring = document.createElement('div');
         ring.id = '__agent_highlight_ring';
@@ -171,7 +207,7 @@
             'top:' + Math.max(0, rect.top - 4) + 'px',
             'width:' + Math.min(window.innerWidth, rect.width + 8) + 'px',
             'height:' + Math.min(window.innerHeight, rect.height + 8) + 'px',
-            'border:2.5px solid #38BDF8',
+            'border:2.5px solid ' + color,
             'border-radius:10px',
             'background:rgba(56,189,248,0.14)',
             'box-shadow:0 0 0 4px rgba(56,189,248,0.22), 0 4px 18px rgba(56,189,248,0.35)',
@@ -195,7 +231,7 @@
                 'border-radius:999px',
                 'background:#0F172A',
                 'color:#E0F2FE',
-                'border:1px solid #38BDF8',
+                'border:1px solid ' + color,
                 'font-family:system-ui,-apple-system,sans-serif',
                 'font-size:12px',
                 'font-weight:600',
@@ -221,16 +257,16 @@
         const vh = window.innerHeight || 720;
         const found = [];
         if (document.body) {
-            collectElements(document.body, found);
+            collectElements(document.body, found, 0, 0);
         }
 
         const elements = [];
         reverseMap.clear();
 
-        const scored = found.map(el => {
-            const rect = el.getBoundingClientRect();
+        const scored = found.map(item => {
+            const rect = item.rect;
             const inVp = rect.bottom >= 0 && rect.top <= vh && rect.right >= 0 && rect.left <= vw;
-            return { el, rect, inVp };
+            return { el: item.el, rect, inVp };
         });
 
         scored.sort((a, b) => {
@@ -339,23 +375,61 @@
     }
 
     function setNativeValue(el, text) {
+        const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+        const doc = el.ownerDocument || document;
         const tag = el.tagName.toLowerCase();
+
         if (el.isContentEditable) {
             el.focus();
-            el.innerText = text;
+            try {
+                const range = doc.createRange();
+                range.selectNodeContents(el);
+                const sel = win.getSelection();
+                if (sel) {
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                }
+                if (doc.execCommand && doc.execCommand('insertText', false, text)) {
+                    const current = (el.innerText || el.textContent || '').trim();
+                    if (current.length > 0 || text.length === 0) {
+                        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+                        return;
+                    }
+                }
+            } catch (e) {}
+
+            // Fallback for rich editors (ProseMirror/Quill) that reject execCommand
+            el.innerHTML = '';
+            const lines = String(text).split('\n');
+            lines.forEach((line, idx) => {
+                const p = doc.createElement('p');
+                if (line.length === 0) {
+                    p.appendChild(doc.createElement('br'));
+                } else {
+                    p.textContent = line;
+                }
+                el.appendChild(p);
+            });
             el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
             return;
         }
+
+        const prevVal = el.value;
         const proto = tag === 'textarea'
-            ? window.HTMLTextAreaElement.prototype
-            : window.HTMLInputElement.prototype;
+            ? win.HTMLTextAreaElement.prototype
+            : win.HTMLInputElement.prototype;
         const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
         if (descriptor && descriptor.set) {
             descriptor.set.call(el, text);
         } else {
             el.value = text;
         }
-        el.dispatchEvent(new Event('input', { bubbles: true }));
+        // Reset React's internal _valueTracker so React controlled inputs register the change
+        if (el._valueTracker) {
+            try { el._valueTracker.setValue(prevVal === text ? '' : prevVal); } catch (e) {}
+        }
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
     }
 
@@ -372,12 +446,13 @@
                 const rect = el.getBoundingClientRect();
                 const cx = rect.left + rect.width / 2;
                 const cy = rect.top + rect.height / 2;
-                const opts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy };
+                const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+                const opts = { bubbles: true, cancelable: true, view: win, clientX: cx, clientY: cy };
                 el.dispatchEvent(new PointerEvent('pointerdown', opts));
                 el.dispatchEvent(new MouseEvent('mousedown', opts));
                 el.dispatchEvent(new PointerEvent('pointerup', opts));
                 el.dispatchEvent(new MouseEvent('mouseup', opts));
-                el.dispatchEvent(new MouseEvent('click', opts));
+                el.click();
                 return JSON.stringify({ ok: true, message: 'Clicked "' + lbl.slice(0, 40) + '"' });
             }
 
@@ -392,9 +467,11 @@
                 el.click && el.click();
                 setNativeValue(el, text);
                 if (actionObj.pressEnter) {
-                    const kd = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true });
-                    const ku = new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true });
+                    const kd = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true });
+                    const kp = new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true });
+                    const ku = new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true });
                     el.dispatchEvent(kd);
+                    el.dispatchEvent(kp);
                     el.dispatchEvent(ku);
                     if (el.form) {
                         try {
@@ -588,5 +665,486 @@
         const hasPrices = /(\$|€|£|تومان|ریال)\s?\d|\d+\s?(تومان|ریال|USD|EUR)/i.test(text);
         const isPersian = /[\u0600-\u06FF]{8,}/.test(text);
         return JSON.stringify({ hasForm: hasForm, hasPrices: hasPrices, isPersian: isPersian });
+    };
+
+    // =========================================================================
+    // ORACLE TAB RELAY ("Brain Tab") — Generic AI Chat Detection & Extraction
+    // Supports DeepSeek, ChatGPT, Gemini Web, Claude, Perplexity, Poe, Qwen, etc.
+    // =========================================================================
+
+    function collectDeepNodes(root, selector, out) {
+        try {
+            root.querySelectorAll(selector).forEach(el => out.push(el));
+        } catch (e) {}
+        const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+        for (let i = 0; i < all.length; i++) {
+            if (all[i].shadowRoot) {
+                collectDeepNodes(all[i].shadowRoot, selector, out);
+            }
+        }
+    }
+
+    function findOracleComposer() {
+        const vw = window.innerWidth || 360;
+        const vh = window.innerHeight || 720;
+        const candidates = [];
+        collectDeepNodes(document, 'textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"], input[type="text"], input[type="search"], input:not([type])', candidates);
+
+        const promptHintRegex = /(message|ask|chat|prompt|type|send|anything|question|deepseek|chatgpt|claude|gemini|reply|talk|پیام|بپرس|سوال|بنویس|ارسال|چت|پاسخ)/i;
+        let best = null;
+        let bestScore = -999;
+
+        for (let i = 0; i < candidates.length; i++) {
+            const el = candidates[i];
+            if (!isElementVisible(el)) continue;
+            if (el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true') continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.width < 80 || rect.height < 18) continue;
+
+            const tag = el.tagName.toLowerCase();
+            const isEditable = tag === 'textarea' || el.isContentEditable || el.getAttribute('role') === 'textbox';
+            let score = 0;
+
+            if (tag === 'textarea') score += 40;
+            else if (el.isContentEditable) score += 38;
+            else if (el.getAttribute('role') === 'textbox') score += 32;
+            else score += 10;
+
+            if (rect.bottom > vh * 0.45) score += 22;
+            if (rect.bottom > vh * 0.65) score += 18;
+            if (rect.width >= vw * 0.42) score += 18;
+            if (rect.height >= 32) score += 8;
+
+            const hintStr = [
+                el.getAttribute('placeholder') || '',
+                el.getAttribute('data-placeholder') || '',
+                el.getAttribute('aria-label') || '',
+                el.getAttribute('id') || '',
+                el.getAttribute('name') || '',
+                el.getAttribute('class') || ''
+            ].join(' ');
+            if (promptHintRegex.test(hintStr)) score += 32;
+
+            // Penalize top-bar search inputs or nav/header inputs
+            if (el.closest('header, nav') && rect.top < vh * 0.25) score -= 45;
+            if ((el.getAttribute('type') || '').toLowerCase() === 'search' && rect.top < vh * 0.3) score -= 35;
+
+            if (score > bestScore && isEditable || (score > bestScore && score > 25)) {
+                bestScore = score;
+                best = el;
+            }
+        }
+        return best;
+    }
+
+    function findOracleSendButton(composerEl) {
+        const vw = window.innerWidth || 360;
+        const vh = window.innerHeight || 720;
+        const sendRegex = /(send|submit|ask|go|arrow|paper|ارسال|بفرست)/i;
+        const rejectRegex = /(stop|cancel|attach|upload|file|image|photo|mic|voice|audio|record|new chat|sidebar|menu|copy|edit|regenerate|search|deepthink|r1|reason|think|web|model|توقف|ضمیمه|فایل|صدا|میکروفون|کپی)/i;
+
+        // Collect buttons near composer (walk up to 5 parent containers)
+        const pool = new Set();
+        let parent = composerEl ? composerEl.parentElement : null;
+        for (let depth = 0; depth < 6 && parent; depth++) {
+            const btns = [];
+            collectDeepNodes(parent, 'button, [role="button"], input[type="submit"]', btns);
+            btns.forEach(b => pool.add(b));
+            if (pool.size >= 8) break;
+            parent = parent.parentElement;
+        }
+        if (pool.size === 0) {
+            const fallback = [];
+            collectDeepNodes(document, 'button, [role="button"], input[type="submit"]', fallback);
+            fallback.forEach(b => pool.add(b));
+        }
+
+        const compRect = composerEl ? composerEl.getBoundingClientRect() : { left: 0, right: vw, top: vh * 0.7, bottom: vh };
+        let best = null;
+        let bestScore = -999;
+
+        pool.forEach(btn => {
+            if (!isElementVisible(btn)) return;
+            if (btn === composerEl) return;
+            const r = btn.getBoundingClientRect();
+            if (r.width > vw * 0.5 || r.height > 90) return;
+
+            const meta = [
+                btn.getAttribute('aria-label') || '',
+                btn.getAttribute('title') || '',
+                btn.getAttribute('data-testid') || '',
+                btn.getAttribute('id') || '',
+                btn.getAttribute('class') || '',
+                (btn.innerText || btn.textContent || '').trim().slice(0, 40)
+            ].join(' ');
+
+            if (rejectRegex.test(meta) && !sendRegex.test(meta)) return;
+
+            let score = 0;
+            if ((btn.getAttribute('type') || '').toLowerCase() === 'submit') score += 35;
+            if (/send|submit/i.test(btn.getAttribute('data-testid') || '')) score += 45;
+            if (sendRegex.test(meta)) score += 38;
+
+            // Spatial proximity to composer (especially right/end side or bottom-right)
+            const vertDist = Math.abs((r.top + r.bottom) / 2 - (compRect.top + compRect.bottom) / 2);
+            if (vertDist < 90) score += 22;
+            if (r.left >= compRect.left + compRect.width * 0.55) score += 16;
+            if (btn.querySelector && btn.querySelector('svg')) score += 12;
+
+            const isDisabled = Boolean(btn.disabled || btn.getAttribute('aria-disabled') === 'true' ||
+                (btn.className && typeof btn.className === 'string' && /\bdisabled\b/i.test(btn.className)));
+            if (!isDisabled) score += 20;
+            else score -= 18;
+
+            if (score > bestScore) {
+                bestScore = score;
+                best = { btn: btn, disabled: isDisabled, score: score };
+            }
+        });
+
+        return (best && best.score >= 25) ? best : null;
+    }
+
+    function hasOracleGeneratingIndicator() {
+        const stopRegex = /(stop generating|stop responding|stop response|stop streaming|cancel generation|\bstop\b|توقف)/i;
+        const buttons = [];
+        collectDeepNodes(document, 'button, [role="button"]', buttons);
+        for (let i = 0; i < buttons.length; i++) {
+            const b = buttons[i];
+            if (!isElementVisible(b)) continue;
+            const meta = [
+                b.getAttribute('aria-label') || '',
+                b.getAttribute('title') || '',
+                b.getAttribute('data-testid') || '',
+                (b.innerText || b.textContent || '').trim().slice(0, 40)
+            ].join(' ');
+            if (stopRegex.test(meta) && !/voice|audio|mic|record/i.test(meta)) {
+                return true;
+            }
+            if (/stop-button|stop-generating/i.test(b.getAttribute('data-testid') || '')) {
+                return true;
+            }
+        }
+
+        // Streaming / busy DOM markers
+        const busySelectors = [
+            '[aria-busy="true"]',
+            '[data-is-streaming="true"]',
+            '.result-streaming',
+            '.streaming-indicator',
+            '[class*="ds-loading"]',
+            '[class*="typing-indicator"]',
+            'mat-progress-bar'
+        ];
+        for (let s = 0; s < busySelectors.length; s++) {
+            const found = [];
+            collectDeepNodes(document, busySelectors[s], found);
+            for (let j = 0; j < found.length; j++) {
+                if (isElementVisible(found[j])) return true;
+            }
+        }
+
+        return false;
+    }
+
+    function clickContinueGeneratingIfPresent() {
+        const contRegex = /^(continue generating|continue response|continue|ادامه تولید|ادامه پاسخ|ادامه)$/i;
+        const buttons = [];
+        collectDeepNodes(document, 'button, [role="button"]', buttons);
+        for (let i = 0; i < buttons.length; i++) {
+            const b = buttons[i];
+            if (!isElementVisible(b) || b.disabled) continue;
+            const txt = (b.innerText || b.textContent || b.getAttribute('aria-label') || '').trim();
+            if (contRegex.test(txt)) {
+                b.click();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function cleanMessageText(rootNode) {
+        if (!rootNode) return '';
+        const clone = rootNode.cloneNode(true);
+        const stripSelectors = [
+            'button', '[role="button"]', 'svg', 'script', 'style', 'noscript', 'nav', 'footer',
+            'time', '[aria-hidden="true"]',
+            '[class*="toolbar"]', '[class*="action-bar"]', '[class*="actions"]',
+            '[class*="feedback"]', '[class*="copy-btn"]', '[class*="copy-button"]',
+            '[class*="code-header"]', '[class*="citation"]', '[class*="source-chip"]'
+        ].join(',');
+        try {
+            clone.querySelectorAll(stripSelectors).forEach(n => n.remove());
+        } catch (e) {}
+
+        // Walk clone to preserve line breaks, list items, and code blocks cleanly
+        const lines = [];
+        function walkClean(node) {
+            if (!node) return;
+            if (node.nodeType === Node.TEXT_NODE) {
+                const val = node.nodeValue || '';
+                if (val.length > 0) lines.push(val);
+                return;
+            }
+            if (node.nodeType !== Node.ELEMENT_NODE) return;
+            const tag = node.tagName.toLowerCase();
+            if (tag === 'br') {
+                lines.push('\n');
+                return;
+            }
+            if (tag === 'pre') {
+                const codeText = (node.textContent || '').trim();
+                if (codeText) {
+                    lines.push('\n```\n' + codeText + '\n```\n');
+                }
+                return;
+            }
+            const isBlock = /^(p|div|li|h[1-6]|tr|blockquote|section|article)$/.test(tag);
+            if (tag === 'li') lines.push('\n- ');
+            else if (isBlock) lines.push('\n');
+
+            for (let i = 0; i < node.childNodes.length; i++) {
+                walkClean(node.childNodes[i]);
+            }
+            if (isBlock) lines.push('\n');
+        }
+        walkClean(clone);
+
+        let text = lines.join('')
+            .replace(/\r\n/g, '\n')
+            .replace(/[ \t]+\n/g, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+
+        // Remove common trailing chrome lines if any slipped through
+        const chromeLineRegex = /^(copy|copied|copy code|regenerate|retry|edit|share|good response|bad response|like|dislike|read aloud|کپی|تولید مجدد)$/i;
+        const cleanedLines = text.split('\n').filter(l => !chromeLineRegex.test(l.trim()));
+        return cleanedLines.join('\n').trim();
+    }
+
+    function getAssistantContainers() {
+        const selectorGroups = [
+            // Tier 1: Platform-specific explicit assistant containers
+            '[data-message-author-role="assistant"]',
+            'model-response',
+            'message-content',
+            '.ds-markdown',
+            '[class*="ds-markdown"]',
+            '[data-testid*="assistant-message"]',
+            '[data-testid*="model-response"]',
+            '.font-claude-message',
+            '.font-claude-response',
+            '[class*="model-response"]',
+            // Tier 2: Generic semantic assistant / markdown blocks
+            '[class*="assistant-message"]',
+            '[class*="assistant_message"]',
+            '[class*="bot-message"]',
+            '[class*="ai-message"]',
+            '[class*="response-content"]',
+            'main .markdown',
+            'main .prose',
+            'article .markdown'
+        ];
+
+        const matched = [];
+        for (let g = 0; g < selectorGroups.length; g++) {
+            const list = [];
+            collectDeepNodes(document, selectorGroups[g], list);
+            const valid = list.filter(el => {
+                if (!isElementVisible(el)) return false;
+                if (el.closest('nav, header, aside, form')) return false;
+                if (el.closest('[data-message-author-role="user"], user-query, [class*="user-message"]')) return false;
+                const t = (el.innerText || el.textContent || '').trim();
+                return t.length > 0;
+            });
+            if (valid.length > 0) {
+                valid.forEach(v => matched.push(v));
+                // Stop after first high-confidence tier finds results (unless DeepSeek/ChatGPT has nested markdown)
+                if (g <= 9) break;
+            }
+        }
+
+        // Deduplicate nested containers (keep outermost when one wraps another)
+        const deduped = matched.filter(el => !matched.some(other => other !== el && other.contains(el)));
+        return deduped;
+    }
+
+    function getMainColumnText() {
+        const main = document.querySelector('main') || document.querySelector('[role="main"]') || document.body;
+        if (!main) return '';
+        return cleanMessageText(main);
+    }
+
+    window.__agentOracleSnapshot = function() {
+        const containers = getAssistantContainers();
+        const lastEl = containers.length > 0 ? containers[containers.length - 1] : null;
+        const lastText = lastEl ? cleanMessageText(lastEl) : '';
+        const mainText = getMainColumnText();
+        return JSON.stringify({
+            assistantCount: containers.length,
+            lastAssistantText: lastText.slice(0, 2000),
+            lastAssistantLen: lastText.length,
+            mainTextLen: mainText.length,
+            mainTextTail: mainText.slice(-500)
+        });
+    };
+
+    window.__agentOracleSubmit = function(payload) {
+        try {
+            const questionText = String(payload.text || '').trim();
+            const method = String(payload.method || 'auto');
+            if (!questionText) return JSON.stringify({ ok: false, message: 'Empty question' });
+
+            const composer = findOracleComposer();
+            if (!composer) {
+                return JSON.stringify({ ok: false, message: 'Could not find a chat input box on the Oracle tab.' });
+            }
+
+            composer.scrollIntoView({ behavior: 'instant', block: 'center' });
+            showHighlight(composer, 'Oracle: typing question', '#A78BFA');
+            composer.focus();
+            composer.click();
+            setNativeValue(composer, questionText);
+
+            // Allow frameworks (React/Vue) a synchronous tick; read send button right after setting text
+            const sendInfo = findOracleSendButton(composer);
+            let usedMethod = 'none';
+
+            if ((method === 'auto' || method === 'button') && sendInfo && !sendInfo.disabled) {
+                showHighlight(sendInfo.btn, 'Oracle: sending', '#A78BFA');
+                const r = sendInfo.btn.getBoundingClientRect();
+                const opts = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+                sendInfo.btn.dispatchEvent(new PointerEvent('pointerdown', opts));
+                sendInfo.btn.dispatchEvent(new MouseEvent('mousedown', opts));
+                sendInfo.btn.dispatchEvent(new PointerEvent('pointerup', opts));
+                sendInfo.btn.dispatchEvent(new MouseEvent('mouseup', opts));
+                sendInfo.btn.click();
+                usedMethod = 'button';
+            } else {
+                // Dispatch Enter on the composer (without shiftKey so chat submits)
+                composer.focus();
+                const evOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: false, bubbles: true, cancelable: true };
+                composer.dispatchEvent(new KeyboardEvent('keydown', evOpts));
+                composer.dispatchEvent(new KeyboardEvent('keypress', evOpts));
+                composer.dispatchEvent(new KeyboardEvent('keyup', evOpts));
+                if (composer.form && method !== 'enter') {
+                    try {
+                        if (composer.form.requestSubmit) composer.form.requestSubmit();
+                    } catch (e) {}
+                }
+                usedMethod = 'enter';
+            }
+
+            return JSON.stringify({
+                ok: true,
+                methodUsed: usedMethod,
+                message: 'Submitted via ' + usedMethod
+            });
+        } catch (err) {
+            return JSON.stringify({ ok: false, message: 'Oracle submit error: ' + String(err) });
+        }
+    };
+
+    window.__agentOracleVerifySubmitted = function(baseline) {
+        try {
+            const composer = findOracleComposer();
+            let composerText = '';
+            if (composer) {
+                composerText = composer.isContentEditable
+                    ? (composer.innerText || composer.textContent || '').trim()
+                    : String(composer.value || '').trim();
+            }
+            const generating = hasOracleGeneratingIndicator();
+            const containers = getAssistantContainers();
+            const newContainer = containers.length > (baseline.assistantCount || 0);
+            const mainText = getMainColumnText();
+            const mainGrew = mainText.length > (baseline.mainTextLen || 0) + 12;
+
+            const submitted = generating || newContainer || mainGrew;
+            return JSON.stringify({
+                submitted: submitted,
+                composerCleared: composerText.length === 0,
+                isGenerating: generating,
+                assistantCount: containers.length
+            });
+        } catch (e) {
+            return JSON.stringify({ submitted: false });
+        }
+    };
+
+    window.__agentOraclePollState = function(baseline) {
+        try {
+            const clickedContinue = clickContinueGeneratingIfPresent();
+            const isGenerating = hasOracleGeneratingIndicator();
+            const containers = getAssistantContainers();
+            const MAX_LEN = 20000;
+
+            let rawAnswer = '';
+            let isNew = false;
+
+            if (containers.length > 0) {
+                const lastEl = containers[containers.length - 1];
+                const lastText = cleanMessageText(lastEl);
+                const prevCount = baseline.assistantCount || 0;
+                const prevHead = baseline.lastAssistantText || '';
+                const prevLen = baseline.lastAssistantLen || 0;
+
+                if (containers.length > prevCount) {
+                    isNew = true;
+                    rawAnswer = lastText;
+                } else if (lastText.length > 0 && (lastText.slice(0, 2000) !== prevHead || lastText.length !== prevLen)) {
+                    isNew = true;
+                    rawAnswer = lastText;
+                } else if (lastText.length > 0 && getMainColumnText().length > (baseline.mainTextLen || 0) + 5) {
+                    // Identical repeat answer (e.g. "B" again): page grew with the new
+                    // user message even though assistant text matches the previous one.
+                    isNew = true;
+                    rawAnswer = lastText;
+                }
+            }
+
+            // Fallback: diff main chat column text appended since baseline
+            if (!isNew) {
+                const mainText = getMainColumnText();
+                const tail = baseline.mainTextTail || '';
+                if (tail && mainText.length > (baseline.mainTextLen || 0) + 20) {
+                    const idx = mainText.lastIndexOf(tail);
+                    if (idx !== -1) {
+                        const added = mainText.slice(idx + tail.length).trim();
+                        if (added.length > 15) {
+                            isNew = true;
+                            rawAnswer = added;
+                        }
+                    }
+                } else if (!tail && mainText.length > (baseline.mainTextLen || 0) + 20) {
+                    isNew = true;
+                    rawAnswer = mainText;
+                }
+            }
+
+            let truncated = false;
+            if (rawAnswer.length > MAX_LEN) {
+                rawAnswer = rawAnswer.slice(0, MAX_LEN) + '\n\n[Truncated at 20,000 characters]';
+                truncated = true;
+            }
+
+            return JSON.stringify({
+                isGenerating: isGenerating,
+                assistantCount: containers.length,
+                lastAssistantText: rawAnswer,
+                isNewResponse: isNew,
+                clickedContinue: clickedContinue,
+                truncated: truncated
+            });
+        } catch (err) {
+            return JSON.stringify({
+                isGenerating: false,
+                assistantCount: 0,
+                lastAssistantText: '',
+                isNewResponse: false,
+                clickedContinue: false,
+                truncated: false
+            });
+        }
     };
 })();

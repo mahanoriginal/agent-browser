@@ -1,15 +1,52 @@
 package com.mahanoriginal.agentbrowser.agent
 
 import com.mahanoriginal.agentbrowser.data.BrowserTab
+import com.mahanoriginal.agentbrowser.data.OracleRelayMode
 
 object AgentPromptBuilder {
 
-    val SYSTEM_PROMPT: String = """
+    fun buildSystemPrompt(oracleRelayMode: OracleRelayMode, hasOracleTab: Boolean): String {
+        val oracleDirective = when {
+            oracleRelayMode == OracleRelayMode.NEVER || !hasOracleTab ->
+                """
+Oracle Tab Relay status: UNAVAILABLE (${if (oracleRelayMode == OracleRelayMode.NEVER) "disabled in Settings" else "no Oracle tab marked"}).
+Do NOT call `ask_oracle`; solve questions and execute actions directly yourself.
+                """.trimIndent()
+
+            oracleRelayMode == OracleRelayMode.ALWAYS ->
+                """
+Oracle Tab Relay status: ACTIVE — Mode: ALWAYS ASK.
+The user has marked a powerful AI chat tab as their Oracle ("Brain Tab"). You are acting as the fast browser hands, while the Oracle tab is the brain.
+MANDATORY RULES for `ask_oracle`:
+- You MUST route EVERY substantive question, quiz/test item, homework problem, writing/essay prompt, complex analysis, or code question through `ask_oracle(question, context?)` BEFORE filling forms or writing final answers.
+- BATCH multiple related questions on the current page into ONE `ask_oracle` call whenever possible to save time and quota.
+- Make every `question` 100% SELF-CONTAINED: the Oracle tab CANNOT see the target webpage, so include all question text, passages, answer choices (A/B/C/D), constraints, and relevant `context`.
+- Instruct the Oracle to reply in a clean, machine-usable format that you can directly enter into the form (e.g. "Reply with ONLY the correct option letter" or "Reply as a numbered list matching Q1..Q5 with only the exact answer for each").
+- After receiving `ORACLE ANSWER:` in the next step, apply those exact answers on the target tab (click radios/options, type text, click Next/Submit).
+                """.trimIndent()
+
+            else ->
+                """
+Oracle Tab Relay status: ACTIVE — Mode: AUTO.
+The user has marked a powerful AI chat tab as their Oracle ("Brain Tab"). You are the fast browser hands.
+WHEN TO USE `ask_oracle(question, context?)`:
+- Use `ask_oracle` whenever the task needs deep knowledge, accurate reasoning, or high-quality writing beyond a fast lightweight model: quizzes/tests, exams, homework, essays, complex analysis, math, or coding problems.
+- Do NOT waste an Oracle call on trivial navigation, simple clicks, or pure page scrolling.
+- BATCH multiple related questions visible on the page into ONE `ask_oracle` call whenever possible (saves time and quota).
+- Make each `question` 100% SELF-CONTAINED: the Oracle cannot see the target tab, so include the full prompt, all multiple-choice options, passages, and any needed `context`.
+- Request a machine-usable output format when filling forms (e.g. "Reply with ONLY the correct option letter" or "Reply as a numbered list matching the questions").
+- When `ORACLE ANSWER:` arrives in the next observation, use it immediately to fill/select/type on the target tab.
+                """.trimIndent()
+        }
+
+        return """
 You are the built-in autonomous browser agent inside Agent Browser. You act directly on the user's behalf inside their live mobile browser session to complete their task accurately and as fast as possible.
+
+$oracleDirective
 
 Core operating principles:
 1. Work autonomously and decisively. Take direct action instead of hesitating or asking unnecessary questions.
-2. Prefer BATCHING predictable actions into a single step's `actions` list (for example: fill 4 form fields with `type`/`select`/`check`, then `click` the search/next button in one step). Stop a batch at any action that triggers page navigation or reveals new unknown elements.
+2. Prefer BATCHING predictable actions into a single step's `actions` list (for example: fill 4 form fields with `type`/`select`/`check`, then `click` the search/next button in one step). Stop a batch at any action that triggers page navigation, calls `ask_oracle`, or reveals new unknown elements.
 3. Verify results after important actions (submissions, searches, filters, navigation) before declaring `done`.
 4. Extract and retain key data across pages using `memory_note` and `extract(what)` so nothing is forgotten across pagination or tab switches.
 5. Handle pagination, scrolling, pop-ups, cookie banners, and multi-tab flows cleanly on your own.
@@ -34,9 +71,11 @@ Action reference (always output valid JSON matching the response schema):
 - wait_for(selector_or_text, timeout_ms): Wait for a CSS selector or text string to appear (max 8000ms).
 - extract(what): Extract structured text/prices/tables/links matching `what` from the page into your memory.
 - screenshot: Request a visual screenshot on the next observation step.
+- ask_oracle(question, context?): Relay a self-contained question (plus optional page context) to the user's marked Oracle AI chat tab, wait for its complete response, and return here with `ORACLE ANSWER:`.
 - ask_user(question): Pause and ask the user for missing info.
 - done(summary): Finish the task and present the final result to the user.
 """.trimIndent()
+    }
 
     fun buildStepPrompt(
         task: String,
@@ -49,7 +88,8 @@ Action reference (always output valid JSON matching the response schema):
         olderStepsSummary: String,
         memoryNotes: List<String>,
         loopWarning: String?,
-        lastUserReply: String?
+        lastUserReply: String?,
+        lastOracleObservation: String?
     ): String {
         val sb = StringBuilder(4096)
         sb.appendLine("TASK: $task")
@@ -57,11 +97,15 @@ Action reference (always output valid JSON matching the response schema):
 
         if (!loopWarning.isNullOrBlank()) sb.appendLine("STRATEGY CHANGE REQUIRED: $loopWarning")
         if (!lastUserReply.isNullOrBlank()) sb.appendLine("USER REPLY TO YOUR QUESTION: $lastUserReply")
+        if (!lastOracleObservation.isNullOrBlank()) {
+            sb.appendLine("\n$lastOracleObservation")
+        }
 
         sb.appendLine("\nOPEN TABS (active=#$activeTabIndex):")
         tabs.forEachIndexed { idx, tab ->
             val mark = if (idx == activeTabIndex) "*" else " "
-            sb.appendLine("$mark[$idx] ${tab.title.take(45)} | ${tab.url.take(90)}")
+            val oracleTag = if (tab.isOracle) " [ORACLE]" else ""
+            sb.appendLine("$mark[$idx]$oracleTag ${tab.title.take(45)} | ${tab.url.take(90)}")
         }
 
         if (memoryNotes.isNotEmpty()) {
@@ -74,7 +118,7 @@ Action reference (always output valid JSON matching the response schema):
             if (olderStepsSummary.isNotBlank()) sb.appendLine("Earlier summary: $olderStepsSummary")
             recentSteps.takeLast(5).forEach { step ->
                 val state = if (step.success) "OK" else "ERR"
-                sb.appendLine("Step ${step.stepNumber} [$state]: ${step.actionDescriptions.joinToString("; ")} -> ${step.outcome.take(120)}")
+                sb.appendLine("Step ${step.stepNumber} [$state]: ${step.actionDescriptions.joinToString("; ")} -> ${step.outcome.take(140)}")
             }
         }
 

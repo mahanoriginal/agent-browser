@@ -20,14 +20,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -48,6 +52,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -105,9 +110,14 @@ fun TopAddressBar(
     }
     val isHttps = tab?.url?.startsWith("https://") == true
     val isIncognito = tab?.isIncognito == true
+    val isOracle = tab?.isOracle == true
 
     Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-        Column(modifier = Modifier.statusBarsPadding()) {
+        Column(
+            modifier = Modifier.windowInsetsPadding(
+                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+            )
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -125,7 +135,11 @@ fun TopAddressBar(
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     border = BorderStroke(
                         1.dp,
-                        if (isIncognito) IncognitoPurple.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline
+                        when {
+                            isOracle -> CometIndigo.copy(alpha = 0.85f)
+                            isIncognito -> IncognitoPurple.copy(alpha = 0.55f)
+                            else -> MaterialTheme.colorScheme.outline
+                        }
                     )
                 ) {
                     Row(
@@ -133,21 +147,23 @@ fun TopAddressBar(
                             .fillMaxSize()
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         Icon(
                             imageVector = when {
+                                isOracle -> Icons.Rounded.Psychology
                                 isIncognito -> Icons.Rounded.VisibilityOff
                                 isHttps -> Icons.Rounded.Lock
                                 else -> Icons.Rounded.Public
                             },
                             contentDescription = null,
                             tint = when {
+                                isOracle -> CometIndigo
                                 isIncognito -> IncognitoPurple
                                 isHttps -> CometMint
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                         Text(
                             text = hostLabel.ifBlank { if (isPersianUi) "جستجو یا ورود آدرس" else "Search or enter address" },
@@ -157,6 +173,20 @@ fun TopAddressBar(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        if (isOracle) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(CometIndigo.copy(alpha = 0.22f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (isPersianUi) "اوراکل" else "ORACLE",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = CometIndigo
+                                )
+                            }
+                        }
                         if (tab?.isDesktopMode == true) {
                             Box(
                                 modifier = Modifier
@@ -239,6 +269,7 @@ fun TopAddressBar(
 fun BottomBrowserBar(
     tab: BrowserTab?,
     tabCount: Int,
+    hasOracleTab: Boolean,
     agentRunning: Boolean,
     onBack: () -> Unit,
     onForward: () -> Unit,
@@ -314,9 +345,10 @@ fun BottomBrowserBar(
                     }
                 }
 
+                // Tabs button with Oracle brain indicator dot when an Oracle tab is set
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(40.dp)
                         .clip(RoundedCornerShape(11.dp))
                         .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onTabsClick() },
                     contentAlignment = Alignment.Center
@@ -326,7 +358,11 @@ fun BottomBrowserBar(
                             .size(24.dp)
                             .border(
                                 width = 1.8.dp,
-                                color = if (tab?.isIncognito == true) IncognitoPurple else MaterialTheme.colorScheme.onSurface,
+                                color = when {
+                                    tab?.isOracle == true -> CometIndigo
+                                    tab?.isIncognito == true -> IncognitoPurple
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                },
                                 shape = RoundedCornerShape(7.dp)
                             ),
                         contentAlignment = Alignment.Center
@@ -334,7 +370,21 @@ fun BottomBrowserBar(
                         Text(
                             text = if (tabCount > 99) "∞" else "$tabCount",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (tab?.isIncognito == true) IncognitoPurple else MaterialTheme.colorScheme.onSurface
+                            color = when {
+                                tab?.isOracle == true -> CometIndigo
+                                tab?.isIncognito == true -> IncognitoPurple
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                    }
+                    if (hasOracleTab) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 3.dp, end = 3.dp)
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(CometIndigo)
                         )
                     }
                 }
@@ -361,7 +411,11 @@ fun OmniboxOverlay(
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
     Surface(modifier = Modifier.fillMaxSize().imePadding(), color = MaterialTheme.colorScheme.background) {
-        Column(modifier = Modifier.statusBarsPadding()) {
+        Column(
+            modifier = Modifier.windowInsetsPadding(
+                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+            )
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,

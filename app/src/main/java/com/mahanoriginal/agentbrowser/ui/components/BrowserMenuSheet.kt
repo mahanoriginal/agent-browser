@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FindInPage
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
@@ -52,8 +53,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.mahanoriginal.agentbrowser.data.AiChatDetector
 import com.mahanoriginal.agentbrowser.data.BrowserTab
 import com.mahanoriginal.agentbrowser.ui.theme.CometCyan
+import com.mahanoriginal.agentbrowser.ui.theme.CometIndigo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,6 +66,7 @@ fun BrowserMenuSheet(
     adBlockActiveForSite: Boolean,
     isPersianUi: Boolean,
     onDismiss: () -> Unit,
+    onToggleOracleTab: () -> Unit,
     onOpenBookmarkDialog: () -> Unit,
     onRemoveBookmark: () -> Unit,
     onToggleDesktop: () -> Unit,
@@ -79,6 +83,8 @@ fun BrowserMenuSheet(
     onOpenSettings: () -> Unit
 ) {
     val host = remember(tab?.url) { runCatching { Uri.parse(tab?.url.orEmpty()).host?.removePrefix("www.") }.getOrNull().orEmpty() }
+    val looksLikeAiChat = remember(tab?.url) { AiChatDetector.isLikelyAiChatUrl(tab?.url.orEmpty()) }
+    val isOracle = tab?.isOracle == true
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -95,6 +101,51 @@ fun BrowserMenuSheet(
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Prominent Oracle Tab card (highlighted when on an AI chat or already Oracle)
+            if (tab != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isOracle || looksLikeAiChat) CometIndigo.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isOracle || looksLikeAiChat) CometIndigo.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleOracleTab() }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Psychology,
+                            contentDescription = null,
+                            tint = if (isOracle || looksLikeAiChat) CometIndigo else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = when {
+                                    isOracle -> if (isPersianUi) "این تب اوراکل (مغز) است" else "Oracle Tab (Brain) active"
+                                    looksLikeAiChat -> if (isPersianUi) "استفاده از این چت هوش مصنوعی به عنوان اوراکل" else "Use this AI chat as Oracle Tab"
+                                    else -> if (isPersianUi) "انتخاب این تب به عنوان اوراکل" else "Mark this tab as Oracle Tab"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (isOracle || looksLikeAiChat) CometIndigo else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (isPersianUi) "دستیار می‌تواند سوالات پیچیده را از این تب بپرسد"
+                                else "Agent relays tough questions here and carries answers back",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = isOracle, onCheckedChange = { onToggleOracleTab() })
+                    }
+                }
+            }
+
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MenuQuickTile(if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder, if (isPersianUi) "نشانک" else "Bookmark", isBookmarked, { if (isBookmarked) onRemoveBookmark() else onOpenBookmarkDialog() }, Modifier.weight(1f))
                 MenuQuickTile(Icons.Rounded.FindInPage, if (isPersianUi) "جستجو" else "Find", false, onFindInPage, Modifier.weight(1f))

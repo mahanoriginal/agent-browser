@@ -23,6 +23,8 @@
     <string name="incognito">Incognito</string>
     <string name="voice_input">Voice input</string>
     <string name="ask_agent_hint">Tell the agent what to do on this page…</string>
+    <string name="oracle_tab">Oracle Tab</string>
+    <string name="ask_oracle">Ask Oracle</string>
     <string name="notification_channel_name">Agent Browser Activity</string>
     <string name="notification_channel_desc">Notifications for completed AI agent tasks and file downloads.</string>
 </resources>

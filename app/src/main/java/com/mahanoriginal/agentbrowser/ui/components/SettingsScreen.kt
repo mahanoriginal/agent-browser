@@ -5,14 +5,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -22,6 +27,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -51,15 +57,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mahanoriginal.agentbrowser.agent.ConnectionTestResult
+import com.mahanoriginal.agentbrowser.data.AiChatDetector
 import com.mahanoriginal.agentbrowser.data.AppLanguage
 import com.mahanoriginal.agentbrowser.data.AppSettings
+import com.mahanoriginal.agentbrowser.data.BrowserTab
+import com.mahanoriginal.agentbrowser.data.OracleRelayMode
 import com.mahanoriginal.agentbrowser.data.QuotaStats
 import com.mahanoriginal.agentbrowser.data.ScreenshotMode
 import com.mahanoriginal.agentbrowser.data.SearchEngine
 import com.mahanoriginal.agentbrowser.data.ThemeMode
 import com.mahanoriginal.agentbrowser.ui.theme.CometCyan
+import com.mahanoriginal.agentbrowser.ui.theme.CometIndigo
 import com.mahanoriginal.agentbrowser.ui.theme.CometMint
 import com.mahanoriginal.agentbrowser.ui.theme.CometRose
 import kotlinx.coroutines.launch
@@ -68,10 +79,13 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     settings: AppSettings,
     quota: QuotaStats,
+    oracleTab: BrowserTab?,
+    oracleTabIndex: Int?,
     resetCountdown: String,
     initialApiKey: String,
     isPersianUi: Boolean,
     onSaveApiKey: (String) -> Unit,
+    onClearOracleTab: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onTestConnection: suspend (apiKey: String, model: String) -> ConnectionTestResult,
     onOpenAiStudio: () -> Unit,
@@ -86,7 +100,12 @@ fun SettingsScreen(
     var testResult by remember { mutableStateOf<ConnectionTestResult?>(null) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .imePadding()
+        ) {
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back") }
                 Text(if (isPersianUi) "تنظیمات" else "Settings", style = MaterialTheme.typography.titleLarge)
@@ -97,6 +116,7 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // 1. Gemini API Key
                 SettingsCard(if (isPersianUi) "کلید API جمنای (Gemini)" else "Gemini API Key") {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.Rounded.Lock, contentDescription = null, tint = CometMint, modifier = Modifier.size(14.dp))
@@ -156,11 +176,88 @@ fun SettingsScreen(
                     }
                 }
 
+                // 2. Oracle Tab Relay ("Brain Tab")
+                SettingsCard(if (isPersianUi) "رله تب اوراکل (Brain Tab)" else "Oracle Tab Relay (Brain Tab)") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Psychology, contentDescription = null, tint = CometIndigo, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = if (oracleTab != null && oracleTabIndex != null) {
+                                val label = AiChatDetector.shortLabelForUrl(oracleTab.url, oracleTab.title)
+                                if (isPersianUi) "تب اوراکل فعلی: تب #${oracleTabIndex + 1} ($label)"
+                                else "Active Oracle: Tab #${oracleTabIndex + 1} ($label)"
+                            } else {
+                                if (isPersianUi) "تب اوراکلی انتخاب نشده (روی تب در لیست تب‌ها نگه دارید)"
+                                else "No Oracle tab marked (long-press a tab in Tab Switcher)"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (oracleTab != null) CometIndigo else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (oracleTab != null) {
+                            TextButton(onClick = onClearOracleTab) {
+                                Text(if (isPersianUi) "حذف" else "Clear", color = CometRose)
+                            }
+                        }
+                    }
+
+                    Text(if (isPersianUi) "حالت رله اوراکل" else "Oracle relay mode", style = MaterialTheme.typography.labelLarge)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OracleRelayMode.entries.forEach { mode ->
+                            val selected = settings.oracleRelayMode == mode
+                            Surface(
+                                onClick = { onUpdateSettings { it.copy(oracleRelayMode = mode) } },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) CometIndigo.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, if (selected) CometIndigo else MaterialTheme.colorScheme.outline)
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) CometIndigo else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = when (settings.oracleRelayMode) {
+                            OracleRelayMode.AUTO -> if (isPersianUi) "دستیار برای سوالات پیچیده، آزمون‌ها و متن‌نویسی از تب اوراکل کمک می‌گیرد."
+                            else "Agent automatically delegates tough questions, quizzes, and writing to your Oracle tab."
+                            OracleRelayMode.ALWAYS -> if (isPersianUi) "دستیار موظف است تمام سوالات اصلی را از تب اوراکل بپرسد."
+                            else "Agent must route every substantive question through the Oracle tab."
+                            OracleRelayMode.NEVER -> if (isPersianUi) "اکشن ask_oracle غیرفعال است."
+                            else "Oracle relay action is disabled during autonomous runs."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(if (isPersianUi) "مهلت انتظار پاسخ اوراکل" else "Oracle response timeout", style = MaterialTheme.typography.bodyMedium)
+                        Text("${settings.oracleTimeoutSec}s", style = MaterialTheme.typography.titleMedium, color = CometIndigo)
+                    }
+                    Slider(
+                        value = settings.oracleTimeoutSec.toFloat(),
+                        onValueChange = { v -> onUpdateSettings { it.copy(oracleTimeoutSec = v.toInt()) } },
+                        valueRange = 30f..300f,
+                        steps = 8
+                    )
+                }
+
+                // 3. Model Routing
                 SettingsCard(if (isPersianUi) "مسیریابی مدل‌ها" else "Model Routing") {
                     OutlinedTextField(
                         value = fastModel,
                         onValueChange = { fastModel = it; onUpdateSettings { s -> s.copy(fastModel = it) } },
-                        label = { Text(if (isPersianUi) "مدل سریع پیش‌فرض (Flash-Lite)" else "Fast default model (Flash-Lite)") },
+                        label = { Text(if (isPersianUi) "مدل سریع پیش‌فرض (Fast)" else "Fast default model") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -168,7 +265,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = smartModel,
                         onValueChange = { smartModel = it; onUpdateSettings { s -> s.copy(smartModel = it) } },
-                        label = { Text(if (isPersianUi) "مدل ارتقا برای گام‌های پیچیده (Flash)" else "Escalation model (Flash)") },
+                        label = { Text(if (isPersianUi) "مدل ارتقا برای گام‌های پیچیده (Smart)" else "Escalation model (Smart)") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -180,6 +277,7 @@ fun SettingsScreen(
                     }) { Text(if (isPersianUi) "بازگشت به مدل‌های پیش‌فرض" else "Reset default model IDs", color = CometCyan) }
                 }
 
+                // 4. Quota Dashboard
                 SettingsCard(if (isPersianUi) "مصرف سهمیه امروز" else "Today's API Quota Usage") {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(if (isPersianUi) "تعداد درخواست امروز" else "Total requests today", style = MaterialTheme.typography.bodyMedium)
@@ -203,6 +301,7 @@ fun SettingsScreen(
                     )
                 }
 
+                // 5. Agent Controls
                 SettingsCard(if (isPersianUi) "کنترل‌های دستیار" else "Agent Controls") {
                     Text(if (isPersianUi) "ارسال اسکرین‌شات به مدل" else "Screenshot attachment", style = MaterialTheme.typography.labelLarge)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -241,6 +340,7 @@ fun SettingsScreen(
                     }
                 }
 
+                // 6. Browser Preferences
                 SettingsCard(if (isPersianUi) "مرورگر" else "Browser") {
                     Text(if (isPersianUi) "موتور جستجو" else "Search engine", style = MaterialTheme.typography.labelLarge)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -272,6 +372,7 @@ fun SettingsScreen(
                     }
                 }
 
+                // 7. Theme & Language
                 SettingsCard(if (isPersianUi) "ظاهر و زبان" else "Appearance & Language") {
                     Text(if (isPersianUi) "پوسته" else "Theme", style = MaterialTheme.typography.labelLarge)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

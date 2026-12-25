@@ -1,5 +1,6 @@
 package com.mahanoriginal.agentbrowser.data
 
+import android.net.Uri
 import java.net.URLEncoder
 
 enum class SearchEngine(val displayName: String, val homeUrl: String) {
@@ -32,6 +33,12 @@ enum class ScreenshotMode(val label: String) {
     NEVER("Never")
 }
 
+enum class OracleRelayMode(val label: String) {
+    AUTO("Auto"),
+    ALWAYS("Always ask"),
+    NEVER("Never")
+}
+
 enum class ThemeMode(val label: String) {
     DARK("Dark"),
     LIGHT("Light"),
@@ -48,6 +55,10 @@ data class AppSettings(
     val fastModel: String = DEFAULT_FAST_MODEL,
     val smartModel: String = DEFAULT_SMART_MODEL,
     val screenshotMode: ScreenshotMode = ScreenshotMode.AUTO,
+    val oracleRelayMode: OracleRelayMode = OracleRelayMode.AUTO,
+    val oracleTimeoutSec: Int = 180,
+    val oracleTabId: String? = null,
+    val oracleTabUrl: String? = null,
     val stepBudget: Int = 60,
     val confirmBeforeSubmit: Boolean = false,
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
@@ -60,7 +71,61 @@ data class AppSettings(
 ) {
     companion object {
         const val DEFAULT_FAST_MODEL = "gemini-3.5-flash-lite"
-        const val DEFAULT_SMART_MODEL = "gemini-3.8-flash"
+        const val DEFAULT_SMART_MODEL = "gemini-helium"
+
+        // Legacy v1.0 defaults that return HTTP 404 on new projects and must be auto-migrated
+        const val LEGACY_FAST_MODEL = "gemini-2.5-flash-lite"
+        const val LEGACY_SMART_MODEL = "gemini-2.5-flash"
+    }
+}
+
+object AiChatDetector {
+    private val KNOWN_AI_CHAT_HOSTS = listOf(
+        "chat.deepseek.com",
+        "deepseek.com",
+        "chatgpt.com",
+        "chat.openai.com",
+        "gemini.google.com",
+        "claude.ai",
+        "perplexity.ai",
+        "poe.com",
+        "grok.com",
+        "copilot.microsoft.com",
+        "chat.qwen.ai",
+        "chat.mistral.ai",
+        "kimi.moonshot.cn",
+        "meta.ai",
+        "you.com",
+        "aistudio.google.com",
+        "huggingface.co"
+    )
+
+    fun isLikelyAiChatUrl(url: String): Boolean {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase()?.removePrefix("www.") ?: return false
+        if (host == "huggingface.co") {
+            return uri.path?.startsWith("/chat") == true
+        }
+        return KNOWN_AI_CHAT_HOSTS.any { known ->
+            host == known || host.endsWith(".$known")
+        }
+    }
+
+    fun shortLabelForUrl(url: String, fallbackTitle: String): String {
+        val host = runCatching { Uri.parse(url).host?.lowercase()?.removePrefix("www.") }.getOrNull().orEmpty()
+        return when {
+            host.contains("deepseek") -> "DeepSeek"
+            host.contains("chatgpt") || host.contains("openai") -> "ChatGPT"
+            host.contains("gemini.google") -> "Gemini"
+            host.contains("claude.ai") -> "Claude"
+            host.contains("perplexity") -> "Perplexity"
+            host.contains("grok") -> "Grok"
+            host.contains("poe.com") -> "Poe"
+            host.contains("qwen") -> "Qwen"
+            host.contains("mistral") -> "Mistral"
+            host.isNotBlank() -> host.substringBefore('.').replaceFirstChar { it.uppercase() }
+            else -> fallbackTitle.ifBlank { "Oracle" }
+        }
     }
 }
 
@@ -85,6 +150,7 @@ data class BrowserTab(
     val url: String = "https://www.google.com",
     val title: String = "New Tab",
     val isIncognito: Boolean = false,
+    val isOracle: Boolean = false,
     val isDesktopMode: Boolean = false,
     val textZoom: Int = 100,
     val darkWebMode: Boolean = true,

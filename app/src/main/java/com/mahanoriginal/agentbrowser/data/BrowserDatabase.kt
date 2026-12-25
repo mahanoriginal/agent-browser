@@ -70,13 +70,20 @@ class BrowserDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 text_zoom INTEGER NOT NULL DEFAULT 100,
                 dark_web_mode INTEGER NOT NULL DEFAULT 1,
                 position INTEGER NOT NULL,
-                is_active INTEGER NOT NULL DEFAULT 0
+                is_active INTEGER NOT NULL DEFAULT 0,
+                is_oracle INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL("ALTER TABLE saved_tabs ADD COLUMN is_oracle INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+    }
 
     fun addHistory(url: String, title: String) {
         if (url.isBlank() || url.startsWith("about:") || url.startsWith("data:")) return
@@ -253,6 +260,7 @@ class BrowserDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                     put("dark_web_mode", if (tab.darkWebMode) 1 else 0)
                     put("position", idx)
                     put("is_active", if (tab.id == activeTabId) 1 else 0)
+                    put("is_oracle", if (tab.isOracle) 1 else 0)
                 }
                 db.insert("saved_tabs", null, cv)
             }
@@ -266,7 +274,7 @@ class BrowserDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         val tabs = mutableListOf<BrowserTab>()
         var activeId: String? = null
         readableDatabase.rawQuery(
-            "SELECT id, url, title, is_desktop_mode, text_zoom, dark_web_mode, is_active FROM saved_tabs ORDER BY position ASC",
+            "SELECT id, url, title, is_desktop_mode, text_zoom, dark_web_mode, is_active, is_oracle FROM saved_tabs ORDER BY position ASC",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -277,6 +285,7 @@ class BrowserDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                         url = c.getString(1),
                         title = c.getString(2),
                         isIncognito = false,
+                        isOracle = c.getInt(7) == 1,
                         isDesktopMode = c.getInt(3) == 1,
                         textZoom = c.getInt(4).coerceIn(50, 200),
                         darkWebMode = c.getInt(5) == 1
@@ -290,6 +299,6 @@ class BrowserDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
     companion object {
         private const val DB_NAME = "agent_browser.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

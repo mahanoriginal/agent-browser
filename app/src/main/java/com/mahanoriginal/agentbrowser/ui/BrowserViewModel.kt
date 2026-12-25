@@ -23,6 +23,7 @@ import com.mahanoriginal.agentbrowser.agent.AgentUiState
 import com.mahanoriginal.agentbrowser.agent.ConnectionTestResult
 import com.mahanoriginal.agentbrowser.browser.SearchSuggestionsProvider
 import com.mahanoriginal.agentbrowser.browser.WebViewCallbacks
+import com.mahanoriginal.agentbrowser.data.AiChatDetector
 import com.mahanoriginal.agentbrowser.data.AppSettings
 import com.mahanoriginal.agentbrowser.data.BookmarkItem
 import com.mahanoriginal.agentbrowser.data.BrowserTab
@@ -61,6 +62,7 @@ data class BrowserUiState(
     val overlay: ActiveOverlay = ActiveOverlay.NONE,
     val agentSheetVisible: Boolean = false,
     val agentSheetExpanded: Boolean = false,
+    val agentDraftText: String = "",
     val omniboxText: String = "",
     val suggestions: List<OmniboxSuggestion> = emptyList(),
     val findInPage: FindInPageState = FindInPageState(),
@@ -73,6 +75,12 @@ data class BrowserUiState(
 ) {
     val activeTab: BrowserTab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
+
+    val oracleTab: BrowserTab?
+        get() = tabs.firstOrNull { it.isOracle }
+
+    val oracleTabIndex: Int?
+        get() = tabs.indexOfFirst { it.isOracle }.takeIf { it >= 0 }
 }
 
 class BrowserViewModel(application: Application) : AndroidViewModel(application), AgentTabNavigator {
@@ -119,8 +127,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         webViewController.attachCallbacks(
             WebViewCallbacks(
                 onTabStateUpdated = { tabId, updater ->
+                    var updatedOracleUrl: String? = null
                     _uiState.update { state ->
-                        state.copy(tabs = state.tabs.map { if (it.id == tabId) updater(it) else it })
+                        val nextTabs = state.tabs.map { tab ->
+                            if (tab.id == tabId) {
+                                val next = updater(tab)
+                                if (next.isOracle && next.url != tab.url && next.url.startsWith("http")) {
+                                    updatedOracleUrl = next.url
+                                }
+                                next
+                            } else tab
+                        }
+                        state.copy(tabs = nextTabs)
+                    }
+                    updatedOracleUrl?.let { url ->
+                        settingsRepository.setOracleTabMeta(tabId, url)
                     }
                     persistCurrentTabs()
                 },
@@ -176,15 +197,44 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private fun restoreOrInitTabs() {
         val (savedTabs, savedActiveId) = browserRepository.loadSavedTabsSync()
+        val s = settings.value
+
         if (savedTabs.isNotEmpty()) {
-            val active = savedActiveId?.takeIf { id -> savedTabs.any { it.id == id } } ?: savedTabs.first().id
-            _uiState.update { it.copy(tabs = savedTabs, activeTabId = active) }
+            // Reconcile persisted Oracle tab by DB flag -> saved oracleTabId -> saved oracleTabUrl
+            val matchedOracleId = savedTabs.firstOrNull { it.isOracle }?.id
+                ?: s.oracleTabId?.takeIf { id -> savedTabs.any { it.id == id } }
+                ?: s.oracleTabUrl?.let { url -> savedTabs.firstOrNull { it.url == url }?.id }
+
+            val reconciled = savedTabs.map { it.copy(isOracle = it.id == matchedOracleId) }
+            val active = savedActiveId?.takeIf { id -> reconciled.any { it.id == id } } ?: reconciled.first().id
+
+            var lostOracleNotice: String? = null
+            if (matchedOracleId == null && (s.oracleTabId != null || s.oracleTabUrl != null)) {
+                settingsRepository.setOracleTabMeta(null, null)
+                lostOracleNotice = "Previous Oracle tab was closed; Oracle mark cleared."
+            } else if (matchedOracleId != null) {
+                val oracleUrl = reconciled.first { it.id == matchedOracleId }.url
+                if (s.oracleTabId != matchedOracleId || s.oracleTabUrl != oracleUrl) {
+                    settingsRepository.setOracleTabMeta(matchedOracleId, oracleUrl)
+                }
+            }
+
+            _uiState.update {
+                it.copy(
+                    tabs = reconciled,
+                    activeTabId = active,
+                    snackbarMessage = lostOracleNotice ?: it.snackbarMessage
+                )
+            }
         } else {
+            if (s.oracleTabId != null || s.oracleTabUrl != null) {
+                settingsRepository.setOracleTabMeta(null, null)
+            }
             val initial = BrowserTab(
                 id = UUID.randomUUID().toString(),
-                url = settings.value.searchEngine.homeUrl,
+                url = s.searchEngine.homeUrl,
                 title = "Home",
-                darkWebMode = settings.value.darkWebPagesDefault
+                darkWebMode = s.darkWebPagesDefault
             )
             _uiState.update { it.copy(tabs = listOf(initial), activeTabId = initial.id) }
         }
@@ -194,6 +244,61 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val st = _uiState.value
         browserRepository.persistTabs(st.tabs, st.activeTabId)
     }
+
+    // ---- Oracle Tab Management ----
+
+    fun setOracleTab(tabId: String?) {
+        val tabs = _uiState.value.tabs
+        val target = tabId?.let { id -> tabs.firstOrNull { it.id == id } }
+        if (target == null) {
+            _uiState.update { state ->
+                state.copy(tabs = state.tabs.map { it.copy(isOracle = false) })
+            }
+            settingsRepository.setOracleTabMeta(null, null)
+            persistCurrentTabs()
+            showSnackbar("Oracle tab unmarked")
+            return
+        }
+
+        if (target.isIncognito) {
+            showSnackbar("Incognito tabs can't be the Oracle — open the AI chat in a normal tab")
+            return
+        }
+        _uiState.update { state ->
+            state.copy(tabs = state.tabs.map { it.copy(isOracle = it.id == target.id) })
+        }
+        settingsRepository.setOracleTabMeta(target.id, target.url)
+        persistCurrentTabs()
+        val idx = tabs.indexOfFirst { it.id == target.id } + 1
+        val label = AiChatDetector.shortLabelForUrl(target.url, target.title)
+        showSnackbar("Tab #$idx ($label) marked as Oracle")
+    }
+
+    fun toggleOracleTab(tabId: String) {
+        val target = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        if (target.isOracle) {
+            setOracleTab(null)
+        } else {
+            setOracleTab(tabId)
+        }
+    }
+
+    // ---- Draft Task Input (hoisted so typing never resets) ----
+
+    fun updateAgentDraftText(text: String) {
+        _uiState.update { it.copy(agentDraftText = text) }
+    }
+
+    fun appendVoiceToAgentDraft(spoken: String) {
+        val clean = spoken.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { state ->
+            val next = if (state.agentDraftText.isBlank()) clean else "${state.agentDraftText} $clean"
+            state.copy(agentDraftText = next)
+        }
+    }
+
+    // ---- Tab Management ----
 
     fun openNewTab(url: String = settings.value.searchEngine.homeUrl, incognito: Boolean = false): String {
         val id = UUID.randomUUID().toString()
@@ -220,7 +325,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun duplicateTab(tabId: String) {
         val src = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         val newId = UUID.randomUUID().toString()
-        _uiState.update { it.copy(tabs = it.tabs + src.copy(id = newId, blockedCount = 0), activeTabId = newId, overlay = ActiveOverlay.NONE) }
+        _uiState.update {
+            it.copy(
+                tabs = it.tabs + src.copy(id = newId, isOracle = false, blockedCount = 0),
+                activeTabId = newId,
+                overlay = ActiveOverlay.NONE
+            )
+        }
         persistCurrentTabs()
     }
 
@@ -229,7 +340,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val target = current.tabs.firstOrNull { it.id == tabId } ?: return
         val remaining = current.tabs.filterNot { it.id == tabId }
         val wasLastIncognito = target.isIncognito && remaining.none { it.isIncognito }
+        val wasOracle = target.isOracle
         webViewController.destroyTab(tabId, wasLastIncognito = wasLastIncognito)
+
+        if (wasOracle) {
+            settingsRepository.setOracleTabMeta(null, null)
+        }
 
         val nextClosed = if (!target.isIncognito) {
             (listOf(ClosedTabEntry(target.url, target.title, target.isDesktopMode, target.textZoom)) + current.closedTabs).take(12)
@@ -242,10 +358,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 title = "New Tab",
                 darkWebMode = settings.value.darkWebPagesDefault
             )
-            _uiState.update { it.copy(tabs = listOf(fresh), activeTabId = fresh.id, closedTabs = nextClosed, thumbnails = it.thumbnails - tabId) }
+            _uiState.update {
+                it.copy(
+                    tabs = listOf(fresh),
+                    activeTabId = fresh.id,
+                    closedTabs = nextClosed,
+                    thumbnails = it.thumbnails - tabId,
+                    snackbarMessage = if (wasOracle) "Oracle tab closed — mark cleared." else it.snackbarMessage
+                )
+            }
         } else {
             val nextActive = if (current.activeTabId == tabId) remaining.last().id else current.activeTabId
-            _uiState.update { it.copy(tabs = remaining, activeTabId = nextActive, closedTabs = nextClosed, thumbnails = it.thumbnails - tabId) }
+            _uiState.update {
+                it.copy(
+                    tabs = remaining,
+                    activeTabId = nextActive,
+                    closedTabs = nextClosed,
+                    thumbnails = it.thumbnails - tabId,
+                    snackbarMessage = if (wasOracle) "Oracle tab closed — mark cleared." else it.snackbarMessage
+                )
+            }
         }
         persistCurrentTabs()
     }
@@ -378,8 +510,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val clean = prompt.trim()
         if (clean.isBlank()) return
         browserRepository.recordRecentTask(clean, _uiState.value.activeTab?.url.orEmpty())
-        _uiState.update { it.copy(agentSheetVisible = true) }
+        _uiState.update { it.copy(agentSheetVisible = true, agentDraftText = "") }
         agentEngine.startTask(clean)
+    }
+
+    fun askOracleDirectly(question: String) {
+        val clean = question.trim()
+        if (clean.isBlank()) return
+        _uiState.update { it.copy(agentSheetVisible = true) }
+        agentEngine.askOracleDirectly(clean)
     }
 
     fun runOnboardingTestTask() {
@@ -476,15 +615,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    // ---- AgentTabNavigator Implementation ----
+
     override fun getTabs(): List<BrowserTab> = _uiState.value.tabs
     override fun getActiveTabIndex(): Int = _uiState.value.tabs.indexOfFirst { it.id == _uiState.value.activeTabId }.coerceAtLeast(0)
     override fun getActiveTabId(): String = _uiState.value.activeTabId
+    override fun getOracleTabId(): String? = _uiState.value.tabs.firstOrNull { it.isOracle }?.id
+    override fun getOracleTabIndex(): Int? = _uiState.value.oracleTabIndex
     override fun navigateActiveTab(url: String) { viewModelScope.launch { webViewController.loadUrl(_uiState.value.activeTabId, url) } }
     override fun openNewTabAndSwitch(url: String): String = openNewTab(url = url, incognito = false)
     override fun switchToTab(index: Int): Boolean {
         val tabs = _uiState.value.tabs
         if (index !in tabs.indices) return false
         selectTab(tabs[index].id)
+        return true
+    }
+    override fun switchToTabById(tabId: String): Boolean {
+        if (_uiState.value.tabs.none { it.id == tabId }) return false
+        _uiState.update { it.copy(activeTabId = tabId) }
+        persistCurrentTabs()
         return true
     }
     override fun closeActiveTab(): Boolean {
