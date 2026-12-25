@@ -398,6 +398,7 @@ class AgentEngine(
             var lastChangeMs = pollStartMs
             var sawNewResponse = false
             var sawAnyActivity = false
+            var lastSendRecheckMs = 0L
             var everPartial = false
 
             while (true) {
@@ -437,6 +438,23 @@ class AgentEngine(
                 if (poll.isGenerating) {
                     sawAnyActivity = true
                     lastChangeMs = System.currentTimeMillis()
+                }
+
+                // Send re-check: if nothing is happening and the question is still
+                // sitting in the composer, the send click missed. Re-check the send
+                // button and click it again (every 10s, background or visible).
+                if (!sawAnyActivity && elapsedMs >= 10_000L && elapsedMs - lastSendRecheckMs >= 10_000L) {
+                    lastSendRecheckMs = elapsedMs
+                    val recheck = webViewController.oracleVerifySubmitted(oracleTabId, baseline)
+                    if (!recheck.submitted && !recheck.composerCleared) {
+                        _state.update {
+                            val msg = "Question still unsent, re-clicking send…"
+                            it.copy(currentActionLabel = msg, oracleRelayStatus = msg)
+                        }
+                        webViewController.oracleSubmit(oracleTabId, fullPrompt, "auto")
+                    } else if (recheck.submitted) {
+                        sawAnyActivity = true
+                    }
                 }
 
                 // Background stall fallback: if 12s elapsed in background mode with zero generating
