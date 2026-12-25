@@ -13,11 +13,23 @@ android {
         applicationId = "com.mahanoriginal.agentbrowser"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.2.2"
+        versionCode = 8
+        versionName = "1.2.3"
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        create("stable") {
+            val ksPath = System.getenv("SIGNING_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("SIGNING_KEYSTORE_PASSWORD")
+                keyAlias = "agentbrowser"
+                keyPassword = System.getenv("SIGNING_KEYSTORE_PASSWORD")
+            }
         }
     }
 
@@ -32,6 +44,11 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            // Stable signing when CI provides the keystore, so updates install
+            // in place instead of signature-mismatch uninstall/reinstall.
+            if (!System.getenv("SIGNING_KEYSTORE_PATH").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
         }
     }
 

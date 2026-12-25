@@ -649,7 +649,20 @@ class WebViewController(
         if (method != "type_only" && method != "click_only") {
             val typed = oracleSubmit(tabId, text, "type_only")
             if (!typed.ok) return typed
-            delay(500L)
+            // Poll up to 5s for the send button to become enabled; frameworks
+            // can take a while to register the typed text, especially hidden.
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline) {
+                val raw = evaluateJs(
+                    tabId,
+                    "window.__agentOracleSendState ? window.__agentOracleSendState() : '{}'",
+                    2000L
+                ).orEmpty()
+                val found = raw.contains("\"found\":true") || raw.contains("\"found\": true")
+                val disabled = raw.contains("\"disabled\":true") || raw.contains("\"disabled\": true")
+                if (found && !disabled) break
+                delay(400L)
+            }
             return oracleSubmit(tabId, text, "click_only")
         }
         ensureRuntimeInjected(tabId)

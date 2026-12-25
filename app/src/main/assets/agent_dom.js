@@ -1053,6 +1053,24 @@
         }
     };
 
+    window.__agentOracleSendState = function() {
+        try {
+            const composer = findOracleComposer();
+            if (!composer) return JSON.stringify({ found: false, disabled: true, composerLen: 0 });
+            const info = findOracleSendButton(composer);
+            const text = composer.isContentEditable
+                ? (composer.innerText || composer.textContent || '')
+                : String(composer.value || '');
+            return JSON.stringify({
+                found: !!info,
+                disabled: info ? !!info.disabled : true,
+                composerLen: text.trim().length
+            });
+        } catch (e) {
+            return JSON.stringify({ found: false, disabled: true, composerLen: 0 });
+        }
+    };
+
     window.__agentOracleVerifySubmitted = function(baseline) {
         try {
             const composer = findOracleComposer();
